@@ -9,7 +9,7 @@ Brush trains and renders 3D Gaussian Splats from COLMAP or Nerfstudio datasets a
 macOS/Windows/Linux, AMD/Nvidia/Intel GPUs, Android, and the browser. The headless trainer is
 `brush-cli`; the GUI app (with viewer) is `brush` (brush-app). Compute runs as WebGPU compute
 shaders via CubeCL/Burn (Metal on Apple Silicon). This fork adds an adaptive host-cache budget
-(¼ of system RAM), LRU cache eviction, decode-concurrency capping, resource logging, and
+(¼ of system RAM), decode-concurrency capping, resource logging, and
 memory-saving SH-degree guidance — delivering ~30–40% lower peak training memory and ~60% smaller
 exported models at quality within the measurement noise band on diffuse scenes.
 
@@ -17,7 +17,7 @@ Key facts for working with this repo:
 - Build the trainer: `cargo build --release -p brush-cli` (always use `--release`).
 - Run: `./target/release/brush-cli <dataset_path_or_url> [flags]`.
 - Memory-saving: `--sh-degree 2` (quality-neutral, ~-20% RAM) or `--sh-degree 1` (diffuse scenes);
-  `--max-cache-bytes <bytes>` overrides the auto ¼-RAM cache; `--log-resources-every N` logs usage.
+  `--max-scene-batch-cache-size <size>` (alias `--max-cache-bytes`) overrides the auto ¼-RAM cache; `--log-resources-every N` logs usage.
 - Authoritative flag list: `brush-cli --help`. Tests: `cargo test --all`.
 - Discipline: every optimization is measured against a noise band (PSNR ±0.08, SSIM ±0.002,
   RSS ±30 MB); changes ship only with a logged before/after and no quality/resource regression.
@@ -44,7 +44,7 @@ Key facts for working with this repo:
 - [brush-cli binary](apps/brush-cli/src/main.rs): headless trainer entry point.
 - [brush-cli library](apps/brush-cli/src/lib.rs): `Cli` args, `run_headless`, `run_cli_ui`.
 - [brush-process](crates/brush-process/src/lib.rs): orchestration (datasource → train → export).
-- [brush-dataset scene loader](crates/brush-dataset/src/scene_loader.rs): parallel loader, adaptive LRU batch cache.
+- [brush-dataset scene loader](crates/brush-dataset/src/scene_loader.rs): parallel loader, adaptive-budget batch cache.
 - [brush-train](crates/brush-train/src/train.rs): training step, optimizer, densification.
 - [brush-render](crates/brush-render/src/gaussian_splats.rs): splat representation and forward kernels.
 

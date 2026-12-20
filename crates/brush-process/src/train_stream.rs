@@ -3,7 +3,6 @@ use crate::{
     config::TrainStreamConfig,
     message::{ProcessMessage, TrainMessage},
     slot::SlotSender,
-    wait_for_device,
 };
 use anyhow::Context;
 use brush_dataset::{load_dataset, scene::Scene, scene_loader::SceneLoader};
@@ -18,9 +17,7 @@ use brush_train::{
     train::{BOUND_PERCENTILE, SplatTrainer, get_splat_bounds},
 };
 use brush_vfs::BrushVfs;
-use burn::module::AutodiffModule;
-use burn_cubecl::cubecl::Runtime;
-use burn_wgpu::{AutoCompiler, WgpuRuntime};
+use burn::module::Module;
 use rand::SeedableRng;
 use std::{path::PathBuf, sync::Arc};
 
@@ -36,6 +33,7 @@ pub(crate) async fn train_stream(
     train_stream_config: TrainStreamConfig,
     emitter: &Emitter,
     slot: SlotSender<Splats>,
+    device: &crate::ProcessDevice,
 ) -> anyhow::Result<()> {
     log::info!("Start of training stream");
 
@@ -50,14 +48,8 @@ pub(crate) async fn train_stream(
     let process_config = &train_stream_config.process_config;
     log::info!("Using seed {}", process_config.seed);
 
-    let wgpu_device = wait_for_device().await;
-    // Splats live on the inner (non-autodiff) device between steps; each
-    // training step lifts them via [`lift_splats_to_autodiff`] then strips
-    // back via `.valid()`. Going through `Module::train()` would hit
-    // burn-dispatch's `from_inner` checkpointing bug.
-    let device: burn::tensor::Device = wgpu_device.clone().into();
     device.seed(process_config.seed);
-    let mut rng = rand::rngs::StdRng::from_seed([process_config.seed as u8; 32]);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(process_config.seed);
 
     log::info!("Loading dataset");
     let load_result = load_dataset(vfs.clone(), &train_stream_config.load_config)
@@ -119,7 +111,7 @@ pub(crate) async fn train_stream(
                 })
                 .await;
         }
-        let splats = to_init_splats(data, render_mode, &device);
+        let splats = to_init_splats(data, render_mode, device);
         (msg.meta.up_axis, splats)
     } else {
         // Default: just use random splats
@@ -137,7 +129,7 @@ pub(crate) async fn train_stream(
             scene_scale,
             &mut rng,
             render_mode,
-            &device,
+            device,
         );
         (None, splats)
     };
@@ -151,6 +143,7 @@ pub(crate) async fn train_stream(
     // clone to the `Slot` after every modification (train
     // step, refine, LOD decimation).
     let mut splats: Splats = init_splats.clone();
+    let bounds = get_splat_bounds(init_splats.clone(), BOUND_PERCENTILE).await;
     slot.set(0, splats.clone());
     emitter
         .emit(ProcessMessage::SplatsUpdated {
@@ -159,25 +152,23 @@ pub(crate) async fn train_stream(
             total_frames: 1,
             num_splats: init_splats.num_splats(),
             sh_degree: init_splats.sh_degree(),
+            scene_scale: bounds.median_size(),
         })
         .await;
 
     emitter.emit(ProcessMessage::DoneLoading).await;
 
     // Start with memory cleared out.
-    let client = WgpuRuntime::<AutoCompiler>::client(wgpu_device);
-    client.memory_cleanup();
+    device.memory_cleanup();
 
     let mut eval_scene = dataset.eval;
 
     let mut train_duration = Duration::from_secs(0);
     let mut dataloader = SceneLoader::new(
         &dataset.train,
-        42,
-        train_stream_config.load_config.max_cache_bytes,
+        process_config.seed,
+        &train_stream_config.load_config,
     );
-    let bounds = get_splat_bounds(init_splats.clone(), BOUND_PERCENTILE).await;
-
     // Per-train-view (world center, focal-px at native res) for the
     // Mip-Splatting 3D filter (always on).
     let mut view_cams: Vec<(glam::Vec3, f32)> = Vec::with_capacity(dataset.train.views.len());
@@ -187,7 +178,12 @@ pub(crate) async fn train_stream(
         view_cams.push((view.camera.position, focal));
     }
 
-    let mut trainer = SplatTrainer::new(&train_stream_config.train_config, &device, bounds);
+    let mut trainer = SplatTrainer::new_seeded(
+        &train_stream_config.train_config,
+        device,
+        bounds,
+        process_config.seed,
+    );
     trainer.set_view_cams(view_cams.clone());
 
     // Get the dataset name from the base path (if available) for interpolation.
@@ -208,13 +204,7 @@ pub(crate) async fn train_stream(
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
 
-    // An absolute --export-path is honored verbatim; a relative one stays
-    // anchored to the dataset's parent dir (so it travels with the dataset).
-    let export_path = if Path::new(&export_path_str).is_absolute() {
-        PathBuf::from(&export_path_str)
-    } else {
-        base_path.join(&export_path_str)
-    };
+    let export_path = base_path.join(&export_path_str);
     // Normalize path components
     let export_path: PathBuf = export_path.components().collect();
     let sh_degree = init_splats.sh_degree();
@@ -245,10 +235,17 @@ pub(crate) async fn train_stream(
                         .replace(".ply", &format!("_lod{current_lod}.ply"));
                     (lod_name, lod_refine_steps, lod_refine_steps)
                 };
-                let res =
-                    export_checkpoint(splats.clone(), &export_path, &name, exp_iter, exp_total)
-                        .await
-                        .with_context(|| "Export at LOD boundary failed");
+                let res = export_checkpoint(
+                    splats.clone(),
+                    &export_path,
+                    &name,
+                    exp_iter,
+                    exp_total,
+                    up_axis,
+                    train_stream_config.load_config.units_per_meter,
+                )
+                .await
+                .with_context(|| "Export at LOD boundary failed");
 
                 if let Err(error) = res {
                     emitter.emit(ProcessMessage::Warning { error }).await;
@@ -265,26 +262,35 @@ pub(crate) async fn train_stream(
             let target_count = (before as f32 * lod_keep_pct as f32 / 100.0).max(1.0) as u32;
 
             log::info!("LOD {current_lod}/{lod_levels}: Computing sensitivity scores...");
-            let scores = compute_pup_scores(splats.clone(), &dataset.train, &device).await;
+            let scores = compute_pup_scores(splats.clone(), &dataset.train, device).await;
             splats = decimate_to_count(splats, &scores, target_count).await;
             slot.set(0, splats.clone());
 
             let after = splats.num_splats();
             log::info!("LOD {current_lod}/{lod_levels}: {before} -> {after} splats");
 
-            let client = WgpuRuntime::<AutoCompiler>::client(wgpu_device);
-            client.memory_cleanup();
+            device.memory_cleanup();
 
             let cumulative_scale = (lod_img_pct as f32 / 100.0).powi(current_lod as i32);
-            dataloader = if lod_img_pct < 100 {
+            // Only rebuild the loader when the images actually changed size.
+            // A rebuild throws away a warm batch cache and re-decodes the
+            // whole dataset, which at 100% scale buys nothing.
+            if lod_img_pct < 100 {
                 let lod_scene = dataset.train.clone().with_image_scale(cumulative_scale);
-                SceneLoader::new(&lod_scene, 42, train_stream_config.load_config.max_cache_bytes)
-            } else {
-                SceneLoader::new(&dataset.train, 42, train_stream_config.load_config.max_cache_bytes)
-            };
+                dataloader = SceneLoader::new(
+                    &lod_scene,
+                    process_config.seed,
+                    &train_stream_config.load_config,
+                );
+            }
 
             let bounds = get_splat_bounds(splats.clone(), BOUND_PERCENTILE).await;
-            trainer = SplatTrainer::new(&train_stream_config.train_config, &device, bounds);
+            trainer = SplatTrainer::new_seeded(
+                &train_stream_config.train_config,
+                device,
+                bounds,
+                process_config.seed,
+            );
             trainer.set_view_cams(view_cams.clone());
 
             log::info!(
@@ -302,10 +308,11 @@ pub(crate) async fn train_stream(
 
         // Lift splats onto the autodiff graph for this step, run training,
         // then strip back to inner so the viewer slot sees plain splats.
-        let diff_splats = brush_render_bwd::burn_glue::lift_splats_to_autodiff(splats.clone());
+        // `step` immediately replaces `splats` with the returned value, so we
+        // can move it here instead of cloning every iteration.
+        let diff_splats = splats.train();
         let (new_diff_splats, stats) = trainer.step(batch, diff_splats).await;
         splats = new_diff_splats.valid();
-        slot.set(0, splats.clone());
 
         // Phase-local iteration for refine gating
         let phase_iter = if current_lod == 0 {
@@ -327,7 +334,6 @@ pub(crate) async fn train_stream(
         {
             let (new_splats, refine_stats) = trainer.refine(iter, splats).await;
             splats = new_splats;
-            slot.set(0, splats.clone());
             refine_stats
         } else {
             RefineStats {
@@ -339,6 +345,7 @@ pub(crate) async fn train_stream(
                 total_splats: splats.num_splats(),
             }
         };
+        slot.set(0, splats.clone());
         let refine_dur = refine_start.elapsed();
 
         // We just finished iter 'iter', now starting iter + 1.
@@ -348,16 +355,15 @@ pub(crate) async fn train_stream(
         let step_dur = step_time.elapsed();
         train_duration += step_dur;
 
-        // Opt-in resource logging: GPU/unified memory in use + splat count.
-        // The memory query stalls behind queued GPU work, so it only runs on
-        // the user-requested cadence (or the final step).
+        // Opt-in resource logging: device memory in use + splat count. The
+        // memory query stalls behind queued GPU work, so it only runs on the
+        // user-requested cadence (or the final step). gsplata parses this line.
         if let Some(every) = process_config.log_resources_every
             && (iter.is_multiple_of(every) || is_last_step)
         {
-            let bytes = WgpuRuntime::<AutoCompiler>::client(wgpu_device)
-                .memory_usage()
-                .map(|m| m.bytes_in_use)
-                .unwrap_or(0);
+            let bytes = device
+                .measure_memory()
+                .map_or(0, |report| report.usage.bytes_in_use);
             log::info!(
                 "[resources] iter {iter}: {} splats, GPU {} MiB in use",
                 splats.num_splats(),
@@ -377,7 +383,7 @@ pub(crate) async fn train_stream(
                 .then(|| export_path.clone());
 
             let eval = run_eval(
-                &device,
+                device,
                 emitter,
                 &visualize,
                 splats.clone(),
@@ -411,10 +417,17 @@ pub(crate) async fn train_stream(
                         .replace(".ply", &format!("_lod{current_lod}.ply"));
                     (lod_name, lod_refine_steps, lod_refine_steps)
                 };
-                let res =
-                    export_checkpoint(splats.clone(), &export_path, &name, exp_iter, exp_total)
-                        .await
-                        .with_context(|| format!("Export at iteration {iter} failed"));
+                let res = export_checkpoint(
+                    splats.clone(),
+                    &export_path,
+                    &name,
+                    exp_iter,
+                    exp_total,
+                    up_axis,
+                    train_stream_config.load_config.units_per_meter,
+                )
+                .await
+                .with_context(|| format!("Export at iteration {iter} failed"));
 
                 if let Err(error) = res {
                     emitter.emit(ProcessMessage::Warning { error }).await;
@@ -450,7 +463,9 @@ pub(crate) async fn train_stream(
             {
                 visualize.log_memory(
                     iter,
-                    &WgpuRuntime::<AutoCompiler>::client(wgpu_device).memory_usage()?,
+                    &device
+                        .measure_memory()
+                        .map_or_default(|report| report.usage),
                 )?;
             }
 
@@ -488,6 +503,7 @@ pub(crate) async fn train_stream(
                     total_frames: 1,
                     num_splats: refine.total_splats,
                     sh_degree,
+                    scene_scale: trainer.bounds().median_size(),
                 })
                 .await;
 
@@ -514,6 +530,46 @@ pub(crate) async fn train_stream(
         .await;
 
     Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn eval_output_path(base: &Path, iter: u32, image_path: &Path) -> anyhow::Result<PathBuf> {
+    let mut relative = PathBuf::new();
+    for component in image_path.components() {
+        match component {
+            std::path::Component::Normal(part) => relative.push(part),
+            std::path::Component::CurDir => {}
+            _ => anyhow::bail!(
+                "Eval image path must be relative and cannot traverse directories: {}",
+                image_path.display()
+            ),
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        anyhow::bail!("Eval image path is empty");
+    }
+    relative.set_extension("png");
+    Ok(base.join(format!("eval_{iter}")).join(relative))
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eval_paths_are_safe_and_distinct() {
+        let base = Path::new("output");
+        let first = eval_output_path(base, 42, Path::new("images/a/frame.jpg")).unwrap();
+        let second = eval_output_path(base, 42, Path::new("images/b/frame.jpg")).unwrap();
+
+        assert_eq!(first, Path::new("output/eval_42/images/a/frame.png"));
+        assert_eq!(second, Path::new("output/eval_42/images/b/frame.png"));
+        assert_ne!(first, second);
+
+        for invalid in ["../frame.jpg", "/tmp/frame.jpg", "."] {
+            assert!(eval_output_path(base, 1, Path::new(invalid)).is_err());
+        }
+    }
 }
 
 async fn run_eval(
@@ -555,10 +611,15 @@ async fn run_eval(
 
         #[cfg(not(target_family = "wasm"))]
         if let Some(path) = &save_path {
-            let img_name = view.image.img_name();
-            let path = path
-                .join(format!("eval_{iter}"))
-                .join(format!("{img_name}.png"));
+            let path = eval_output_path(path, iter, view.image.path())?;
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent).await.with_context(|| {
+                    format!(
+                        "Failed to create eval output directory {}",
+                        parent.display()
+                    )
+                })?;
+            }
             sample.save_to_disk(&path).await?;
         }
 
@@ -592,13 +653,16 @@ async fn export_checkpoint(
     export_name: &str,
     iter: u32,
     total_steps: u32,
+    up_axis: Option<glam::Vec3>,
+    units_per_meter: f32,
 ) -> Result<(), anyhow::Error> {
     tokio::fs::create_dir_all(&export_path)
         .await
         .with_context(|| format!("Creating export directory {}", export_path.display()))?;
     let digits = ((total_steps as f64).log10().floor() as usize) + 1;
     let export_name = export_name.replace("{iter}", &format!("{iter:0digits$}"));
-    let splat_data = brush_serde::splat_to_ply(splats)
+    // Training runs in metres; write the file back in the dataset's units.
+    let splat_data = brush_serde::splat_to_ply(splats.scaled(units_per_meter), up_axis)
         .await
         .context("Serializing splat data")?;
     tokio::fs::write(export_path.join(&export_name), splat_data)

@@ -1,7 +1,7 @@
-use brush_dataset::scene::{sample_to_packed_data, view_to_sample_image};
+use brush_dataset::scene::view_to_packed_data;
 use brush_loss::{ImageLossConfig, image_loss};
+use brush_render::bwd::render_splats;
 use brush_render::gaussian_splats::Splats;
-use brush_render_bwd::render_splats;
 use burn::{
     prelude::Module,
     tensor::{Device, Int, Tensor, TensorData, s},
@@ -91,24 +91,23 @@ pub async fn compute_pup_scores(
             .load()
             .await
             .expect("Failed to load image for PUP scoring");
-        let sample = view_to_sample_image(image, view.image.alpha_mode());
-        let img_size = glam::uvec2(sample.width(), sample.height());
-        let (gt_data, _has_alpha) = sample_to_packed_data(sample);
+        let img_size = glam::uvec2(image.width(), image.height());
+        let (gt_data, _has_alpha) = view_to_packed_data(image, view.image.alpha_mode());
 
         let mut splats: Splats = splats.clone().train();
         splats.transforms = splats.transforms.map(|t: Tensor<2>| t.require_grad());
 
         let diff_out = render_splats(splats.clone(), &view.camera, img_size, Vec3::ZERO).await;
-        let pred_rgb = diff_out.img.slice(s![.., .., 0..3]);
-
         let gt_packed: Tensor<2, Int> = Tensor::from_data(gt_data, device);
         let l1_cfg = ImageLossConfig {
             l1_weight: 1.0,
             ssim_weight: 0.0,
             composite_bg: None,
             mask: false,
+            alpha_weight: 0.0,
         };
-        let loss = image_loss(pred_rgb, gt_packed, l1_cfg).mean();
+        // Mean L1 over the RGB channels of the RGBA render.
+        let loss = image_loss(diff_out.img, gt_packed, l1_cfg);
         let mut grads = loss.backward();
 
         let transforms_grad = splats
@@ -131,7 +130,7 @@ pub async fn compute_pup_scores(
         .into_data_async()
         .await
         .expect("Failed to read Hessian accumulator")
-        .into_vec()
+        .try_into_vec()
         .expect("Failed to convert Hessian data");
 
     hessian_data

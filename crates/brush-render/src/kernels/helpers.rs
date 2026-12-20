@@ -3,11 +3,12 @@
 //! `det2_strict`) lives in [`brush_cube`] — re-exported here for
 //! convenience.
 
-use burn_cubecl::cubecl;
-use burn_cubecl::cubecl::cube;
-use burn_cubecl::cubecl::prelude::*;
+use burn::cubecl;
+use burn::cubecl::cube;
+use burn::cubecl::prelude::*;
+use burn::cubecl::std::FastDivmod;
 
-use super::types::{PixelRect, ProjectUniforms, Quat, Splat, Sym2, TileBbox, Vec3A};
+use super::types::{ProjectUniforms, Quat, Splat, Sym2, TileBbox, Vec3A};
 use crate::kernels::camera_model::{CameraModel, calculate_project_jacobian};
 pub use brush_cube::{calc_sigma, is_finite_f32, sigmoid};
 
@@ -62,12 +63,15 @@ pub fn compact_bits_16(v: u32) -> u32 {
 }
 
 /// Decode a tile-internal Morton id to (px, py) coordinates within the image.
+///
+/// `tiles_per_row` arrives as a [`FastDivmod`] because the tile row/column
+/// split is a runtime divide on the per-pixel path; the magic numbers are
+/// precomputed host-side. `TILE_SIZE` is a constant, so those two stay plain.
 #[cube]
-pub fn map_1d_to_2d(id: u32, tiles_per_row: u32) -> (u32, u32) {
+pub fn map_1d_to_2d(id: u32, tiles_per_row: FastDivmod<u32>) -> (u32, u32) {
     let tile_id = id / TILE_SIZE;
     let within = id % TILE_SIZE;
-    let tile_x = tile_id % tiles_per_row;
-    let tile_y = tile_id / tiles_per_row;
+    let (tile_y, tile_x) = tiles_per_row.div_mod(tile_id);
     let mx = compact_bits_16(within);
     let my = compact_bits_16(within >> 1u32);
     (tile_x * TILE_WIDTH + mx, tile_y * TILE_WIDTH + my)
@@ -87,18 +91,6 @@ pub fn compute_bbox_extent(conic: Sym2, power_threshold: f32) -> (f32, f32) {
         select(degenerate, -1.0f32, ex),
         select(degenerate, -1.0f32, ey),
     )
-}
-
-#[cube]
-pub fn tile_rect(tx: u32, ty: u32) -> PixelRect {
-    let min_x = (tx * TILE_WIDTH) as f32;
-    let min_y = (ty * TILE_WIDTH) as f32;
-    PixelRect {
-        min_x,
-        min_y,
-        max_x: min_x + TILE_WIDTH as f32,
-        max_y: min_y + TILE_WIDTH as f32,
-    }
 }
 
 /// Pixel-space center +/- dims clamped to a `(bw, bh)` viewport. Used by
@@ -190,73 +182,65 @@ pub fn compensate_cov2d(c: Sym2, #[comptime] mip_splatting: bool) -> (Sym2, f32)
     (blurred, filter_comp)
 }
 
-/// Walk the tiles in `bb` in linearised mod/div order and count those
-/// that pass `will_primitive_contribute`. Shared between
-/// `project_forward` and `map_gaussians_to_intersect` so both dispatches
-/// run *byte-identical* loop bodies. Drift between the two counts would
-/// leave uninitialised slots in `compact_gid_from_isect`; map_gaussians
-/// pads with a sentinel `tile_id` defensively in case it still happens.
+/// Tile columns `[lo, hi)` that a splat touches within tile row `ty`.
+///
+/// The splat's footprint is the ellipse where it still clears the alpha
+/// cutoff, with half-extents `(ex, ey)` from `compute_bbox_extent`. Its
+/// left edge is convex in y and leftmost at `y = b·ex / c` from the mean, and
+/// the right edge mirrors that. So within the row's strip each edge is at its
+/// extreme at that y clamped to the strip, which gives the exact x range
+/// without testing every tile.
 #[cube]
-pub fn count_contributing_tiles(
+pub fn tile_row_span(
     bb: TileBbox,
-    xy_x: f32,
-    xy_y: f32,
-    conic: Sym2,
-    power_threshold: f32,
-) -> u32 {
-    let bb_w = bb.max_x - bb.min_x;
-    let num_tiles_bbox = (bb.max_y - bb.min_y) * bb_w;
-    let mut num_tiles_hit = 0u32;
-    for tile_idx in 0u32..num_tiles_bbox {
-        let tx = (tile_idx % bb_w) + bb.min_x;
-        let ty = (tile_idx / bb_w) + bb.min_y;
-        let rect = tile_rect(tx, ty);
-        if will_primitive_contribute(rect, xy_x, xy_y, conic, power_threshold) {
-            num_tiles_hit += 1u32;
-        }
-    }
-    num_tiles_hit
-}
-
-/// Conservative tile-vs-gaussian intersection test (StopThePop).
-#[cube]
-pub fn will_primitive_contribute(
-    rect: PixelRect,
+    ty: u32,
     mx: f32,
     my: f32,
     conic: Sym2,
-    power_threshold: f32,
-) -> bool {
-    let x_left = mx < rect.min_x;
-    let x_right = mx > rect.max_x;
-    let in_x_range = !(x_left || x_right);
-    let y_above = my < rect.min_y;
-    let y_below = my > rect.max_y;
-    let in_y_range = !(y_above || y_below);
+    ex: f32,
+    ey: f32,
+) -> (u32, u32) {
+    let tw = TILE_WIDTH as f32;
+    // The strip's y range relative to the mean, cut to the ellipse's.
+    let y0 = max((ty * TILE_WIDTH) as f32 - my, -ey);
+    let y1 = min(((ty + 1u32) * TILE_WIDTH) as f32 - my, ey);
+    let y_peak = conic.c01 * ex / conic.c11;
+    let yl = clamp(y_peak, y0, y1);
+    let yr = clamp(-y_peak, y0, y1);
 
-    let mut hit = in_x_range && in_y_range;
-    if !hit {
-        let corner_x = select(x_left, rect.min_x, rect.max_x);
-        let corner_y = select(y_above, rect.min_y, rect.max_y);
-        let width = rect.max_x - rect.min_x;
-        let height = rect.max_y - rect.min_y;
-        let dxf = select(x_left, width, -width);
-        let dyf = select(y_above, height, -height);
-        let diff_x = mx - corner_x;
-        let diff_y = my - corner_y;
+    // On the ellipse, x = (-b·y ± sqrt(det · (ey² - y²))) / a.
+    let det = conic.c00 * conic.c11 - conic.c01 * conic.c01;
+    let half_l = f32::sqrt(max(det * (ey * ey - yl * yl), 0.0f32));
+    let half_r = f32::sqrt(max(det * (ey * ey - yr * yr), 0.0f32));
+    let x_min = mx + (-conic.c01 * yl - half_l) / conic.c00;
+    let x_max = mx + (-conic.c01 * yr + half_r) / conic.c00;
 
-        let tx_raw =
-            (dxf * conic.c00 * diff_x + dxf * conic.c01 * diff_y) / (dxf * conic.c00 * dxf);
-        let ty_raw =
-            (dyf * conic.c01 * diff_x + dyf * conic.c11 * diff_y) / (dyf * conic.c11 * dyf);
-        let tx = select(in_y_range, 0.0f32, clamp(tx_raw, 0.0f32, 1.0f32));
-        let ty = select(in_x_range, 0.0f32, clamp(ty_raw, 0.0f32, 1.0f32));
+    let min_x = bb.min_x as f32;
+    let max_x = bb.max_x as f32;
+    let lo = clamp(f32::floor(x_min / tw), min_x, max_x) as u32;
+    let hi = clamp(f32::floor(x_max / tw) + 1.0f32, min_x, max_x) as u32;
+    // Rounding can leave the bbox's first or last row just off the ellipse.
+    (lo, select(y0 <= y1, max(hi, lo), lo))
+}
 
-        let max_x = corner_x + tx * dxf;
-        let max_y = corner_y + ty * dyf;
-        hit = calc_sigma(max_x, max_y, conic, mx, my) <= power_threshold;
+/// Number of tiles a splat touches. `project_forward` reserves this many
+/// slots and `map_gaussians_to_intersect` fills them from the same
+/// `tile_row_span` walk.
+#[cube]
+pub fn count_contributing_tiles(
+    bb: TileBbox,
+    mx: f32,
+    my: f32,
+    conic: Sym2,
+    ex: f32,
+    ey: f32,
+) -> u32 {
+    let mut num_tiles_hit = 0u32;
+    for ty in bb.min_y..bb.max_y {
+        let (lo, hi) = tile_row_span(bb, ty, mx, my, conic, ex, ey);
+        num_tiles_hit += hi - lo;
     }
-    hit
+    num_tiles_hit
 }
 
 /// Read just the spatial fields (xy + conic + alpha) of a projected
@@ -322,12 +306,75 @@ pub fn read_mean_viewspace(transforms: &Tensor<f32>, base: usize, u: ProjectUnif
 }
 
 #[cube]
-pub fn read_scale(transforms: &Tensor<f32>, base: usize) -> Vec3A {
+pub fn read_scale(transforms: &Tensor<f32>, base: usize, log_scale_offset: f32) -> Vec3A {
     Vec3A::new(
-        f32::exp(transforms[base + 7]),
-        f32::exp(transforms[base + 8]),
-        f32::exp(transforms[base + 9]),
+        f32::exp(transforms[base + 7] + log_scale_offset),
+        f32::exp(transforms[base + 8] + log_scale_offset),
+        f32::exp(transforms[base + 9] + log_scale_offset),
     )
+}
+
+/// Opacity clamp applied after the floor compensation, matching
+/// `fold_min_scale` on the host.
+const FLOOR_OPACITY_EPS: f32 = 1e-6;
+
+/// One splat's scale and opacity after the Mip-Splatting 3D filter, plus
+/// what the backward needs to differentiate through it.
+#[derive(CubeType, Copy, Clone)]
+#[expand(derive(Clone, Copy))]
+pub struct ScaleFloor {
+    /// `s' = sqrt(s² + f²)` per axis.
+    pub scale: Vec3A,
+    /// Base opacity `sigmoid(raw) · coef`, clamped.
+    pub opac: f32,
+    /// Energy compensation `Π s / s'`: the inflated splat keeps its mass.
+    pub coef: f32,
+    /// `d(log s') / d(log s) = s² / (s² + f²)` per axis.
+    pub ratio_sq: Vec3A,
+    /// Whether the opacity clamp lets gradient through.
+    pub opac_open: bool,
+}
+
+/// Apply the floor `min_scale[gid]` to a splat's scale and sigmoid opacity,
+/// matching `fold_min_scale` on the host. With `has_min_scale` false this is
+/// the identity and `min_scale` is never read.
+#[cube]
+pub fn apply_scale_floor(
+    scale: Vec3A,
+    opac_sig: f32,
+    min_scale: &Tensor<f32>,
+    gid: u32,
+    #[comptime] has_min_scale: bool,
+) -> ScaleFloor {
+    let mut floored = scale;
+    let mut opac = opac_sig;
+    let mut coef = 1.0f32;
+    let mut ratio_sq = Vec3A::new(1.0f32, 1.0f32, 1.0f32);
+    let mut opac_open = true;
+    if has_min_scale {
+        let f = min_scale[gid as usize];
+        let f2 = f * f;
+        floored = Vec3A::new(
+            f32::sqrt(scale.x() * scale.x() + f2),
+            f32::sqrt(scale.y() * scale.y() + f2),
+            f32::sqrt(scale.z() * scale.z() + f2),
+        );
+        let rx = scale.x() / floored.x();
+        let ry = scale.y() / floored.y();
+        let rz = scale.z() / floored.z();
+        coef = rx * ry * rz;
+        ratio_sq = Vec3A::new(rx * rx, ry * ry, rz * rz);
+        let o = opac_sig * coef;
+        opac_open = o > FLOOR_OPACITY_EPS && o < 1.0f32 - FLOOR_OPACITY_EPS;
+        opac = clamp(o, FLOOR_OPACITY_EPS, 1.0f32 - FLOOR_OPACITY_EPS);
+    }
+    ScaleFloor {
+        scale: floored,
+        opac,
+        coef,
+        ratio_sq,
+        opac_open,
+    }
 }
 
 #[cube]

@@ -28,11 +28,17 @@ version = 2
 ignore = [
     # Paste is unmaintained, used by Cube and rerun, wait for them to upgrade.
     "RUSTSEC-2024-0436",
-    # bincode is unmaintained, used by Cube and rerun, wait for them to upgrade.
-    "RUSTSEC-2025-0141",
+    # ttf-parser is unmaintained, used transitively by winit.
+    "RUSTSEC-2026-0192",
+    # chrono is unmaintained, used by arrow (via rerun).
+    "RUSTSEC-2026-0543",
+    # humantime is unmaintained, used for brush's duration args.
+    "RUSTSEC-2026-0542",
 ]
 
 [bans]
+# Keep flate2 at 1.1.9 in Cargo.lock: 1.1.10 adds a second miniz_oxide version.
+# After updating dependencies, run `cargo update -p flate2 --precise 1.1.9`.
 multiple-versions = "deny"
 deny = [
     { name = "openssl-sys", reason = "Use rustls" },
@@ -57,12 +63,27 @@ skip = [
     { name = 'thiserror' },
     { name = 'thiserror-impl' },
 
+    # syn 2 -> 3 ecosystem transition (async-trait is on 3, most derives on 2).
+    { name = 'syn' },
+
+    # pliron (via cubecl) is on downcast-rs 2, wayland-backend still on 1.
+    { name = 'downcast-rs' },
+
+    # rerun's re_auth is on base64 0.23, arrow/reqwest/tonic still on 0.22.
+    { name = 'base64' },
+
+    # eframe 0.36 moved to pollster 1.0, rfd (latest 0.17.2) still on 0.4.
+    { name = 'pollster' },
+
+    # rerun 0.40 is on emath 0.37, egui still on 0.36.
+    { name = 'emath' },
+
+    # rerun's re_protos pulls ordered-float 2 through prost-reflect.
+    { name = 'ordered-float' },
+
     # Other
     { name = "core-foundation" },     # Egui has two?
-    { name = 'windows_x86_64_msvc' }, # Old version from winit.
-    { name = 'windows_x86_64_gnu' },  # Old version from winit.
-    { name = 'windows-targets' },     # Old version from winit.
-    { name = 'windows-sys' },         # Old version from winit.
+    { name = 'windows-sys' }, # Old version from winit.
 
     { name = 'rustix' },        # Winit & clap
     { name = 'linux-raw-sys' }, # Winit & clap
@@ -82,6 +103,20 @@ skip = [
     { name = "console" },
     { name = "jni-sys" },
     { name = "wasm-streams" },
+
+    # cubecl's turso cache pulls an older crypto and bindgen stack.
+    { name = "allocator-api2" },
+    { name = "block-buffer" },
+    { name = "crypto-common" },
+    { name = "digest" },
+    { name = "nom" },
+    { name = "prettyplease" },
+    { name = "shlex" },
+    { name = "unicode-width" },
+    # cubecl-opt and pliron disagree.
+    { name = "hi_sparse_bitset" },
+    # icu's derives are split across synstructure 0.13 and 0.14.
+    { name = "synstructure" },
 ]
 
 [licenses]

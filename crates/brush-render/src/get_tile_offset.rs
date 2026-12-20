@@ -1,8 +1,8 @@
-use burn_cubecl::cubecl;
-use burn_cubecl::cubecl::cube;
-use burn_cubecl::cubecl::frontend::CompilationArg;
-use burn_cubecl::cubecl::frontend::IndexMutExpand;
-use burn_cubecl::cubecl::prelude::*;
+use burn::cubecl;
+use burn::cubecl::cube;
+use burn::cubecl::frontend::CompilationArg;
+use burn::cubecl::frontend::IndexMutExpand;
+use burn::cubecl::prelude::*;
 
 #[doc(hidden)]
 pub const CHECKS_PER_ITER: u32 = 8;
@@ -20,8 +20,8 @@ pub fn get_tile_offsets(
     let base_id = absolute_pos * CHECKS_PER_ITER;
 
     // `tile_id_from_isect` can contain the sentinel `num_tiles` produced by
-    // `map_gaussians_to_intersect` whenever its `count_contributing_tiles`
-    // disagrees with PF (separate optimisation passes). `tile_offsets` is
+    // `map_gaussians_to_intersect` whenever its tile walk disagrees with
+    // PF's count (separate optimisation passes). `tile_offsets` is
     // sized for valid tiles only, so we must gate every write on `tid <
     // num_tiles` to avoid stomping the slot one past the end.
     #[unroll]

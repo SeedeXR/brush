@@ -9,7 +9,6 @@ pub mod helpers {
     use crate::kernels::camera_model::pinhole::PinholeParams;
     use crate::kernels::camera_model::{CameraModel, JacobianClampLimits};
     use crate::kernels::types::ProjectUniformsLaunch;
-    use burn_cubecl::cubecl::wgpu::WgpuRuntime;
 
     pub const TILE_WIDTH: u32 = 16;
     pub const TILE_SIZE: u32 = TILE_WIDTH * TILE_WIDTH;
@@ -26,6 +25,7 @@ pub mod helpers {
         pub sh_degree: u32,
         pub total_splats: u32,
         pub num_visible: u32,
+        pub log_scale_offset: f32,
 
         // precomputed limits used for clamping the projection Jacobian
         pub jacobian_clamp_limits: JacobianClampLimits,
@@ -34,7 +34,7 @@ pub mod helpers {
     impl ProjectUniforms {
         /// Build the cube-side `ProjectUniforms` launch arg from the camera + img
         /// dims. Shared by the forward and backward projection passes.
-        pub fn to_launch_object(&self) -> ProjectUniformsLaunch<WgpuRuntime> {
+        pub fn to_launch_object(&self) -> ProjectUniformsLaunch {
             ProjectUniformsLaunch::new(
                 self.viewmat[0][0],
                 self.viewmat[0][1],
@@ -61,6 +61,7 @@ pub mod helpers {
                 self.sh_degree,
                 self.total_splats,
                 self.num_visible,
+                self.log_scale_offset,
             )
         }
     }

@@ -20,10 +20,9 @@ Measured on a 10-core, 16 GiB Apple-Silicon machine (release builds, seed-fixed;
 
 | Improvement | Result |
 |---|---|
-| **Adaptive host-cache budget** | hardcoded 6 GiB → **min(6 GiB, ¼ of system RAM)** (auto **4 GiB** on 16 GiB), with `--max-cache-bytes` override |
+| **Adaptive host-cache budget** | hardcoded 6 GiB → **min(6 GiB, ¼ of system RAM)** (auto **4 GiB** on 16 GiB), with `--max-scene-batch-cache-size` override (alias `--max-cache-bytes`; accepts `2GiB` or plain bytes) |
 | **Peak training memory** (`--sh-degree 1`, diffuse scenes) | **−30–40 %** at quality within the noise band |
 | **Exported `.ply` model size** (`--sh-degree 1`) | **−60 %** |
-| **LRU cache eviction** | hot views stay resident under a smaller budget (was refuse-on-full) |
 | **Decode-concurrency cap** | bounds peak image-decode memory; throughput-neutral |
 | **Observability** | `--log-resources N` (GPU mem + splat count) and a richer end-of-run summary |
 
@@ -87,7 +86,8 @@ natively, on mobile, and in a browser. While training you can interact with the 
 training dynamics live, and compare the current rendering to input views as the training
 progresses. It also supports masking images:
 - Images with transparency — forces the final splat to match the input transparency.
-- A folder of images called `masks` — ignores masked-out parts of the image.
+- A folder of images called `masks` — ignores masked-out parts of the image. Black pixels are
+  ignored, white pixels kept; pass `--invert-masks` if your masks are the other way around.
 
 ## Viewer
 Brush also works well as a splat viewer, including on the web. It can load `.ply` &
@@ -104,8 +104,7 @@ While training, additional data can be visualized with [rerun](https://rerun.io/
 Install with `cargo install rerun-cli`; open `./brush_blueprint.rbl` in the viewer for best results.
 
 ## Building Brush
-First install Rust (this fork's pinned dependency graph currently needs **1.96+**; upstream lists
-1.88+). Run tests with `cargo test --all`.
+First install Rust (this fork's pinned dependency graph needs **1.100+**, matching upstream CI). Run tests with `cargo test --all`.
 
 ### Windows/macOS/Linux
 `cargo run --release` from the workspace root for an optimized build of the app, or
