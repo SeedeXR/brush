@@ -13,6 +13,11 @@ path = "src/main.rs"
 [dependencies]
 brush-async.path = "../../crates/brush-async"
 brush-process.path = "../../crates/brush-process"
+brush-anim.path = "../../crates/brush-anim"
+brush-render.path = "../../crates/brush-render"
+brush-serde.path = "../../crates/brush-serde"
+
+burn.workspace = true
 
 indicatif.workspace = true
 indicatif-log-bridge = "0.2"
@@ -39,10 +44,6 @@ workspace = true
 # the live clap command. Dev-dependency only — never linked into the binary.
 [dev-dependencies]
 clap_mangen = "0.2"
-
-[[example]]
-name = "gen-man"
-path = "examples/gen-man.rs"
 
 [package.metadata.cargo-shear]
 ignored = ["getrandom"]

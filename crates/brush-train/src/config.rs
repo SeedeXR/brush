@@ -12,6 +12,23 @@ pub struct TrainConfig {
     #[arg(long, help_heading = "Training options")]
     pub render_mode: Option<SplatRenderMode>,
 
+    /// Absorb exposure and white-balance changes between photos with a bilateral grid.
+    ///
+    /// One grid per training image. Training only: evaluation, the viewer and
+    /// exports show the uncorrected splats. Exclusive with --ppisp (the last
+    /// one given wins).
+    #[arg(long, help_heading = "Training options", overrides_with = "ppisp")]
+    pub bilateral_grid: bool,
+
+    /// Absorb exposure and white-balance changes between photos with PPISP.
+    ///
+    /// Exposure and color per training image, vignetting and a tone curve per
+    /// camera. Training only: evaluation, the viewer and exports show the
+    /// uncorrected splats. Exclusive with --bilateral-grid (the last one given
+    /// wins).
+    #[arg(long, help_heading = "Training options")]
+    pub ppisp: bool,
+
     /// Start learning rate for the mean parameters.
     #[arg(long, help_heading = "Training options", default_value = "2e-5")]
     pub lr_mean: f64,
@@ -67,6 +84,10 @@ pub struct TrainConfig {
     #[arg(long, help_heading = "Refine options", default_value = "0.25")]
     pub growth_select_fraction: f32,
 
+    /// Iteration at which splat growth starts. Clamped to `growth_stop_iter`.
+    #[arg(long, help_heading = "Refine options", default_value = "0")]
+    pub growth_start_iter: u32,
+
     /// Period after which splat growth stops.
     #[arg(long, help_heading = "Refine options", default_value = "15000")]
     pub growth_stop_iter: u32,
@@ -84,6 +105,14 @@ pub struct TrainConfig {
     /// Factor of the opacity decay.
     #[arg(long, help_heading = "Training options", default_value = "0.004")]
     pub opac_decay: f32,
+
+    /// Mip-Splatting 3D-filter strength (the paper's `s`): each splat gets a
+    /// per-splat world-space scale floor `sqrt(min_scale_factor) · pixel size
+    /// at the nearest observing camera`, i.e. a ~0.32px std-dev floor at the
+    /// default. Folded into scales/opacity at render (and baked at export),
+    /// never optimized. 0 disables the filter.
+    #[arg(long, help_heading = "Training options", default_value = "0.1")]
+    pub min_scale_factor: f32,
 
     /// Weight of l1 loss on alpha if input view has transparency.
     #[arg(long, help_heading = "Refine options", default_value = "0.1")]

@@ -54,6 +54,17 @@ pub enum TextureMode {
     Float,
 }
 
+/// Wrap a tensor as a trainable parameter.
+///
+/// Splats usually live on the plain (non-autodiff) device and are lifted with
+/// `train()` for each step. On that device `require_grad()` is a no-op, so
+/// `Param::initialized` would record the parameter as inactive and `train()`
+/// would then lift it *without* gradient tracking. `set_require_grad` records
+/// the intent on the param itself, which `train()` honours on any device.
+fn trainable_param<const D: usize>(id: ParamId, tensor: Tensor<D>) -> Param<Tensor<D>> {
+    Param::initialized(id, tensor.detach()).set_require_grad(true)
+}
+
 /// Gaussian splat parameters.
 ///
 /// `transforms` stores means(3) + rotations(4) + log scales(3) = 10 floats per splat
@@ -77,12 +88,12 @@ pub fn inverse_sigmoid(x: f32) -> f32 {
     (x / (1.0 - x)).ln()
 }
 
-/// Mip-Splatting 3D smoothing filter: fold a per-splat world-space scale floor
-/// `f` `[N]` into the packed `transforms` `[N,10]` and `raw_opac` `[N]`. Scales
-/// become `sqrt(s² + f²)` and opacity is energy-compensated by `sqrt(det1/det2)`
-/// over the three world axes. Differentiable w.r.t. the learned scale/opacity;
-/// `f` is treated as a constant. This is the single source of truth for the
-/// floor — used by both render paths and by [`Splats::bake_min_scale`].
+/// Mip-Splatting 3D smoothing filter on the host: fold a per-splat world-space
+/// scale floor `f` `[N]` into the packed `transforms` `[N,10]` and `raw_opac`
+/// `[N]`. Scales become `sqrt(s² + f²)` and opacity is energy-compensated by
+/// `Π s / s'` over the three world axes. The render kernels apply the same
+/// floor themselves (`kernels::helpers::apply_scale_floor`); this copy serves
+/// [`Splats::bake_min_scale`] and the `opacities()` / `scales()` readouts.
 pub fn fold_min_scale(
     transforms: Tensor<2>,
     raw_opac: Tensor<1>,
@@ -93,17 +104,15 @@ pub fn fold_min_scale(
     let f = crate::burn_glue::match_backend(f, &transforms);
     let n = transforms.dims()[0] as i32;
     let log_scales = transforms.clone().slice(s![.., 7..10]); // [N,3]
-    let s2 = log_scales.mul_scalar(2.0).exp(); // s² = exp(2·log) [N,3]
+    let s2 = log_scales.clone().mul_scalar(2.0).exp(); // s² = exp(2·log) [N,3]
     let f2 = f.clone().mul(f).reshape([n, 1]); // [N,1]
-    let s2f = s2.clone().add(f2); // s² + f² [N,3]
+    let s2f = s2.add(f2); // s² + f² [N,3]
 
-    let new_log = s2f.clone().log().mul_scalar(0.5); // log(sqrt(s²+f²)) [N,3]
-    let transforms = transforms.slice_assign(s![.., 7..10], new_log);
+    let new_log = s2f.log().mul_scalar(0.5); // log(sqrt(s²+f²)) [N,3]
+    // `cat` fuses; a `slice_assign` would make burn run the block eagerly.
+    let transforms = Tensor::cat(vec![transforms.slice(s![.., 0..7]), new_log.clone()], 1);
 
-    let det = |t: Tensor<2>| {
-        t.clone().slice(s![.., 0..1]) * t.clone().slice(s![.., 1..2]) * t.slice(s![.., 2..3])
-    };
-    let coef = (det(s2).div(det(s2f))).sqrt().reshape([n]); // sqrt(det1/det2) [N]
+    let coef = log_scales.sub(new_log).sum_dim(1).exp().reshape([n]);
     let opac = sigmoid(raw_opac).mul(coef).clamp(1e-6, 1.0 - 1e-6);
     let raw_opac = opac.clone().div(opac.neg().add_scalar(1.0)).log(); // logit
 
@@ -130,8 +139,7 @@ impl Splats {
             TensorData::new(coeffs_data, [n_splats, n_coeffs / 3, 3]),
             device,
         );
-        let raw_opacities =
-            Tensor::from_data(TensorData::new(opac_data, [n_splats]), device).require_grad();
+        let raw_opacities = Tensor::from_data(TensorData::new(opac_data, [n_splats]), device);
         Self::from_tensor_data(
             means_tensor,
             rotations,
@@ -156,8 +164,9 @@ impl Splats {
             } else {
                 coeffs.slice(s![.., 0..n_coeffs])
             }
+            // `Param::map` keeps the configured training state; a raw
+            // `require_grad` would panic on a plain (non-autodiff) device.
             .detach()
-            .require_grad()
         });
         self
     }
@@ -177,12 +186,31 @@ impl Splats {
         let transforms = Tensor::cat(vec![means, rotation, log_scales], 1);
 
         Self {
-            transforms: Param::initialized(ParamId::new(), transforms.detach().require_grad()),
-            sh_coeffs: Param::initialized(ParamId::new(), sh_coeffs.detach().require_grad()),
-            raw_opacities: Param::initialized(ParamId::new(), raw_opacity.detach().require_grad()),
+            transforms: trainable_param(ParamId::new(), transforms),
+            sh_coeffs: trainable_param(ParamId::new(), sh_coeffs),
+            raw_opacities: trainable_param(ParamId::new(), raw_opacity),
             render_mip: mode == SplatRenderMode::Mip,
             min_scale: None,
         }
+    }
+
+    /// Uniformly rescale the splats about the origin: means are multiplied by
+    /// `factor`, log scales shift by `ln(factor)`, and any attached min-scale
+    /// floor scales along. Rotations, colors and opacities are unchanged. Used
+    /// to move between dataset units and the metres training runs in.
+    pub fn scaled(mut self, factor: f32) -> Self {
+        let transforms = self.transforms.val();
+        let means = transforms.clone().slice(s![.., 0..3]).mul_scalar(factor);
+        let log_scales = transforms
+            .clone()
+            .slice(s![.., 7..10])
+            .add_scalar(factor.ln());
+        let transforms = transforms
+            .slice_assign(s![.., 0..3], means)
+            .slice_assign(s![.., 7..10], log_scales);
+        self.transforms = trainable_param(self.transforms.id, transforms);
+        self.min_scale = self.min_scale.map(|f| f.mul_scalar(factor));
+        self
     }
 
     /// Attach a per-splat world-space scale floor (see [`Splats::min_scale`]).
@@ -191,6 +219,16 @@ impl Splats {
     pub fn with_min_scale(mut self, f: Tensor<1>) -> Self {
         self.min_scale = Some(f);
         self
+    }
+
+    /// The floor as the render trait takes it: the `[N]` tensor and whether
+    /// it's real. Without a floor the tensor is a `[1]` placeholder the
+    /// kernels never read. Lives on the inner backend either way.
+    pub fn min_scale_arg(&self) -> (Tensor<1>, bool) {
+        match &self.min_scale {
+            Some(f) => (f.clone(), true),
+            None => (Tensor::zeros([1], &self.device().inner()), false),
+        }
     }
 
     /// Get means (positions) — slice of transforms columns 0..3.
@@ -208,34 +246,31 @@ impl Splats {
         self.transforms.val().slice(s![.., 7..10])
     }
 
-    /// Post-activation opacity, with the 3D-filter energy compensation folded
-    /// in when a `min_scale` floor is set (see [`fold_min_scale`]). This is the
-    /// splat's *real* opacity — callers (export, refine decisions, viewer)
-    /// should use it rather than reaching for `raw_opacities`.
-    pub fn opacities(&self) -> Tensor<1> {
+    /// `(transforms, raw_opacities)` with the 3D-filter floor folded in when
+    /// a `min_scale` is set (see [`fold_min_scale`]), otherwise the params as
+    /// stored. What the splat really renders as.
+    fn folded(&self) -> (Tensor<2>, Tensor<1>) {
+        let (transforms, raw_opac) = (self.transforms.val(), self.raw_opacities.val());
         match &self.min_scale {
-            Some(f) => {
-                let (_, raw_opac) =
-                    fold_min_scale(self.transforms.val(), self.raw_opacities.val(), f.clone());
-                sigmoid(raw_opac)
-            }
-            None => sigmoid(self.raw_opacities.val()),
+            Some(f) => fold_min_scale(transforms, raw_opac, f.clone()),
+            None => (transforms, raw_opac),
         }
     }
 
-    /// World-space scales, with the 3D-filter floor folded in when `min_scale`
-    /// is set: `sqrt(scale² + f²)`. This is the splat's *real* size — the floor
-    /// is part of the splat's definition, so renders/exports use this, not the
+    /// Post-activation opacity, with the 3D-filter energy compensation folded
+    /// in. This is the splat's *real* opacity — callers (export, refine
+    /// decisions, viewer) should use it rather than reaching for
+    /// `raw_opacities`.
+    pub fn opacities(&self) -> Tensor<1> {
+        sigmoid(self.folded().1)
+    }
+
+    /// World-space scales, with the 3D-filter floor folded in:
+    /// `sqrt(scale² + f²)`. This is the splat's *real* size — the floor is
+    /// part of the splat's definition, so renders/exports use this, not the
     /// raw `log_scales`.
     pub fn scales(&self) -> Tensor<2> {
-        match &self.min_scale {
-            Some(f) => {
-                let (transforms, _) =
-                    fold_min_scale(self.transforms.val(), self.raw_opacities.val(), f.clone());
-                transforms.slice(s![.., 7..10]).exp()
-            }
-            None => self.log_scales().exp(),
-        }
+        self.folded().0.slice(s![.., 7..10]).exp()
     }
 
     /// Permanently fold the `min_scale` floor into the raw scale/opacity params
@@ -243,13 +278,11 @@ impl Splats {
     /// Used at ply export so the floor is written as ordinary derived scales —
     /// never as a separate field.
     pub fn bake_min_scale(mut self) -> Self {
-        if let Some(f) = self.min_scale.take() {
-            let (transforms, raw_opac) =
-                fold_min_scale(self.transforms.val(), self.raw_opacities.val(), f);
-            self.transforms =
-                Param::initialized(self.transforms.id, transforms.detach().require_grad());
-            self.raw_opacities =
-                Param::initialized(self.raw_opacities.id, raw_opac.detach().require_grad());
+        if self.min_scale.is_some() {
+            let (transforms, raw_opac) = self.folded();
+            self.min_scale = None;
+            self.transforms = trainable_param(self.transforms.id, transforms);
+            self.raw_opacities = trainable_param(self.raw_opacities.id, raw_opac);
         }
         self
     }
@@ -270,10 +303,10 @@ impl Splats {
     pub async fn validate_values(self) {
         #[cfg(any(test, feature = "debug-validation"))]
         {
-            #[cfg(not(target_family = "wasm"))]
-            if std::env::args().any(|a| a == "--bench") {
+            if !crate::validation::enabled() {
                 return;
             }
+            crate::validation::warn_once();
 
             use crate::validation::validate_tensor_val;
 
@@ -342,10 +375,10 @@ impl Splats {
         {
             use crate::validation::validate_gradient;
 
-            #[cfg(not(target_family = "wasm"))]
-            if std::env::args().any(|a| a == "--bench") {
+            if !crate::validation::enabled() {
                 return grads;
             }
+            crate::validation::warn_once();
             if let Some(g) = t {
                 validate_gradient(g, "transforms").await;
             }
@@ -372,25 +405,15 @@ pub async fn render_splats(
 ) -> (Tensor<3>, RenderAux) {
     splats.clone().validate_values().await;
 
+    // The 3D-filter floor is part of the splat's definition, so eval/viewer
+    // render with it just like training; the projection kernels fold it in.
+    let (min_scale, has_min_scale) = splats.min_scale_arg();
     let sh_coeffs = splats.sh_coeffs.into_value();
+    let transforms = splats.transforms.val();
+    let raw_opacities = splats.raw_opacities.val();
 
-    // Fold the 3D-filter floor into scales/opacity first (the floor is part of
-    // the splat's definition, so eval/viewer render with it just like training).
-    let (transforms, raw_opacities) = match &splats.min_scale {
-        Some(f) => fold_min_scale(
-            splats.transforms.val(),
-            splats.raw_opacities.val(),
-            f.clone(),
-        ),
-        None => (splats.transforms.val(), splats.raw_opacities.val()),
-    };
-
-    let transforms = if let Some(scale) = splat_scale {
-        let adjusted = transforms.clone().slice(s![.., 7..10]) + scale.ln();
-        transforms.slice_assign(s![.., 7..10], adjusted)
-    } else {
-        transforms
-    };
+    // Apply in projection before the 3D floor, without copying [N, 10].
+    let log_scale_offset = splat_scale.map_or(0.0, f32::ln);
 
     let render_mode = if splats.render_mip {
         SplatRenderMode::Mip
@@ -399,6 +422,7 @@ pub async fn render_splats(
     };
 
     let use_float = matches!(texture_mode, TextureMode::Float);
+    let render_device = transforms.device();
 
     // Float mode needs `Backward` (f32 image + per-splat bookkeeping); Packed
     // mode goes through the packed u8 path. Neither inference path uses the
@@ -417,6 +441,13 @@ pub async fn render_splats(
         transforms.into_dispatch(),
         sh_coeffs.into_dispatch(),
         raw_opacities.into_dispatch(),
+        min_scale.into_dispatch(),
+        has_min_scale,
+        log_scale_offset,
+        // Inference path: no gradients, so the backward accumulators are
+        // throwaway scalars the concrete backends ignore.
+        Tensor::<1>::zeros([1], &render_device).into_dispatch(),
+        Tensor::<1>::zeros([1], &render_device).into_dispatch(),
         render_mode,
         background,
         pass,
@@ -434,9 +465,154 @@ pub async fn render_splats(
         num_intersections,
         visible: Tensor::from_dispatch(output.aux.visible),
         max_radius: Tensor::from_dispatch(output.aux.max_radius),
+        opacities: Tensor::from_dispatch(output.aux.opacities),
         tile_offsets: Tensor::from_dispatch(output.aux.tile_offsets),
         img_size,
     };
 
     (Tensor::from_dispatch(output.out_img), aux)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::module::Module;
+
+    /// Splats are built on the plain device and lifted with `train()` for each
+    /// step. That lift must arm gradient tracking on every parameter, and keep
+    /// it armed across `valid()`/`train()` round trips and min-scale baking.
+    #[tokio::test]
+    async fn splats_built_on_plain_device_train_with_gradients() {
+        let device = Device::from(brush_cube::test_helpers::test_device().await);
+        let n = 4;
+        let splats = Splats::from_tensor_data(
+            Tensor::zeros([n, 3], &device),
+            Tensor::ones([n, 4], &device),
+            Tensor::zeros([n, 3], &device),
+            Tensor::zeros([n, 1, 3], &device),
+            Tensor::zeros([n], &device),
+            SplatRenderMode::Default,
+        );
+
+        let assert_tracked = |splats: &Splats, what: &str| {
+            assert!(splats.device().is_autodiff(), "{what}: not lifted");
+            assert!(
+                splats.transforms.val().is_require_grad(),
+                "{what}: transforms not tracked"
+            );
+            assert!(
+                splats.sh_coeffs.val().is_require_grad(),
+                "{what}: sh_coeffs not tracked"
+            );
+            assert!(
+                splats.raw_opacities.val().is_require_grad(),
+                "{what}: raw_opacities not tracked"
+            );
+        };
+
+        let diff = splats.clone().train();
+        assert_tracked(&diff, "first lift");
+
+        let round_trip = diff.valid().train();
+        assert_tracked(&round_trip, "valid/train round trip");
+
+        let baked = splats
+            .with_min_scale(Tensor::ones([n], &device))
+            .bake_min_scale()
+            .train();
+        assert_tracked(&baked, "after bake_min_scale");
+    }
+
+    #[tokio::test]
+    async fn min_scale_fold_is_stable_for_tiny_scales() {
+        let device = Device::from(brush_cube::test_helpers::test_device().await).autodiff();
+        let log_scale = -20.0_f32;
+        let mut data = vec![0.0; 10];
+        data[7..10].fill(log_scale);
+        let transforms = Tensor::from_data(TensorData::new(data, [1, 10]), &device).require_grad();
+        let source = transforms.clone();
+        let (_, raw_opacity) = fold_min_scale(
+            transforms,
+            Tensor::zeros([1], &device),
+            Tensor::from_floats([log_scale.exp()], &device),
+        );
+
+        let opacity = sigmoid(raw_opacity.clone())
+            .into_scalar_async::<f32>()
+            .await
+            .expect("opacity readback");
+        let grads = raw_opacity.sum().backward();
+        let gradient = source
+            .grad(&grads)
+            .expect("transform gradient")
+            .into_data_async()
+            .await
+            .expect("gradient readback")
+            .try_to_vec::<f32>()
+            .expect("f32 gradient");
+
+        let expected_opacity = 0.5 * 0.5_f32.sqrt().powi(3);
+        assert!((opacity - expected_opacity).abs() < 1e-6);
+        let expected_gradient = 0.5 / (1.0 - expected_opacity);
+        for actual in &gradient[7..10] {
+            assert!(
+                actual.is_finite() && (actual - expected_gradient).abs() < 2e-4,
+                "unexpected gradient {actual}"
+            );
+        }
+    }
+
+    async fn read_vec(t: Tensor<2>) -> Vec<f32> {
+        t.into_data_async()
+            .await
+            .unwrap()
+            .try_to_vec::<f32>()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn scaled_moves_means_scales_and_floor() {
+        let device = Device::from(brush_cube::test_helpers::test_device().await);
+        let n = 2;
+        let splats = Splats::from_tensor_data(
+            Tensor::from_floats([[1.0, -2.0, 3.0], [0.5, 0.0, -1.0]], &device),
+            Tensor::ones([n, 4], &device),
+            Tensor::from_floats([[0.0, 1.0, -1.0], [2.0, 2.0, 2.0]], &device),
+            Tensor::zeros([n, 1, 3], &device),
+            Tensor::zeros([n], &device),
+            SplatRenderMode::Default,
+        )
+        .with_min_scale(Tensor::from_floats([0.1, 0.2], &device));
+
+        let scaled = splats.clone().scaled(4.0);
+        let means = read_vec(splats.means()).await;
+        let scaled_means = read_vec(scaled.means()).await;
+        let scales = read_vec(splats.log_scales().exp()).await;
+        let scaled_scales = read_vec(scaled.log_scales().exp()).await;
+        for i in 0..n * 3 {
+            assert!((scaled_means[i] - means[i] * 4.0).abs() < 1e-6);
+            assert!((scaled_scales[i] - scales[i] * 4.0).abs() < 1e-5 * scales[i]);
+        }
+        let floor = scaled
+            .min_scale
+            .clone()
+            .expect("floor kept")
+            .into_data_async()
+            .await
+            .unwrap()
+            .try_to_vec::<f32>()
+            .unwrap();
+        assert!((floor[0] - 0.4).abs() < 1e-6 && (floor[1] - 0.8).abs() < 1e-6);
+        // Rotations and opacities are untouched.
+        assert_eq!(
+            read_vec(scaled.rotations()).await,
+            read_vec(splats.rotations()).await
+        );
+
+        // Scaling back is the identity (up to rounding).
+        let back = read_vec(scaled.scaled(0.25).means()).await;
+        for i in 0..n * 3 {
+            assert!((back[i] - means[i]).abs() < 1e-6);
+        }
+    }
 }

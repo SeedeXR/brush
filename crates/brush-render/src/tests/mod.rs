@@ -13,6 +13,8 @@ use burn::tensor::{Distribution, Tensor};
 use glam::Vec3;
 use wasm_bindgen_test::wasm_bindgen_test;
 
+mod tile_intersect;
+
 #[cfg(target_family = "wasm")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
@@ -115,7 +117,7 @@ async fn renders_many_splats() {
         "30M splats in front of camera, none survived projection"
     );
     let pixels = read_finite(output).await;
-    let any_nonbg = pixels.chunks_exact(4).any(|c| c[3] > 1e-3);
+    let any_nonbg = pixels.as_chunks::<4>().0.iter().any(|c| c[3] > 1e-3);
     assert!(any_nonbg, "30M splats rendered to an entirely empty image");
 }
 
@@ -127,7 +129,7 @@ async fn read_finite(output: Tensor<3>) -> Vec<f32> {
         .to_data_async()
         .await
         .expect("readback")
-        .to_vec::<f32>()
+        .try_to_vec::<f32>()
         .expect("data vec");
     assert!(data.iter().all(|v| v.is_finite()), "NaNs or infs in output");
     data
@@ -283,6 +285,102 @@ async fn render_scene(
     read_finite(output).await
 }
 
+/// The viewer offset must match materializing adjusted log-scales, including
+/// the floor's opacity compensation and all public projection auxiliaries.
+#[wasm_bindgen_test(unsupported = tokio::test)]
+async fn viewer_scale_matches_materialized_transforms() {
+    let device: burn::tensor::Device = brush_cube::test_helpers::test_device().await.into();
+    let cam = Camera::new(
+        Vec3::ZERO,
+        glam::Quat::IDENTITY,
+        0.5,
+        0.5,
+        glam::vec2(0.5, 0.5),
+        CameraModel::Pinhole,
+    );
+    // Distinct depths avoid atomic presort ties. Include a culled global ID
+    // and visible IDs > 0, exercising the forward inverse-map placeholder.
+    let scene = Scene {
+        means: vec![[0.0, 0.0, -1.0], [-0.1, 0.0, 3.0], [0.1, 0.0, 4.0]],
+        quats: vec![glam::Quat::IDENTITY.to_array(); 3],
+        log_scales: vec![[-3.0, -2.5, -2.0]; 3],
+        sh_dc: vec![[0.5, 0.2, 0.1]; 3],
+        raw_opacity: vec![2.0; 3],
+    };
+    for mip in [false, true] {
+        for floor in [false, true] {
+            let mut splats = scene_to_splats(&scene, &device);
+            splats.render_mip = mip;
+            if floor {
+                splats = splats.with_min_scale(Tensor::from_floats([0.1, 0.1, 0.1], &device));
+            }
+            for scale in [None, Some(1.0f32), Some(0.5), Some(2.0)] {
+                let mut materialized = splats.clone();
+                if let Some(scale) = scale {
+                    let transforms = materialized.transforms.val();
+                    let adjusted = transforms.clone().slice([0..3, 7..10]) + scale.ln();
+                    materialized.transforms = burn::module::Param::from_tensor(
+                        transforms.slice_assign([0..3, 7..10], adjusted),
+                    );
+                }
+                for texture_mode in [TextureMode::Float, TextureMode::Packed] {
+                    let (actual, aux) = render_splats(
+                        splats.clone(),
+                        &cam,
+                        glam::uvec2(32, 32),
+                        Vec3::ZERO,
+                        scale,
+                        texture_mode,
+                    )
+                    .await;
+                    let (expected, expected_aux) = render_splats(
+                        materialized.clone(),
+                        &cam,
+                        glam::uvec2(32, 32),
+                        Vec3::ZERO,
+                        None,
+                        texture_mode,
+                    )
+                    .await;
+                    // Packed pixels can have NaN bit patterns when viewed as f32.
+                    let actual = actual
+                        .into_data_async()
+                        .await
+                        .unwrap()
+                        .try_to_vec::<f32>()
+                        .unwrap();
+                    let expected = expected
+                        .into_data_async()
+                        .await
+                        .unwrap()
+                        .try_to_vec::<f32>()
+                        .unwrap();
+                    assert_eq!(
+                        actual.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    );
+                    assert_eq!(aux.num_visible, 2);
+                    assert_eq!(aux.num_visible, expected_aux.num_visible);
+                    assert_eq!(aux.num_intersections, expected_aux.num_intersections);
+                    for (actual, expected) in [
+                        (aux.max_radius, expected_aux.max_radius),
+                        (aux.opacities, expected_aux.opacities),
+                    ] {
+                        assert_eq!(
+                            actual.into_data_async().await.unwrap(),
+                            expected.into_data_async().await.unwrap()
+                        );
+                    }
+                    assert_eq!(
+                        aux.tile_offsets.into_data_async().await.unwrap(),
+                        expected_aux.tile_offsets.into_data_async().await.unwrap()
+                    );
+                }
+            }
+        }
+    }
+}
+
 // Same scene rendered twice must produce bit-identical output.
 #[wasm_bindgen_test(unsupported = tokio::test)]
 async fn render_is_deterministic_on_large_splats() {
@@ -389,7 +487,7 @@ async fn culled_prefix_does_not_perturb_render() {
 
 // 120k fullscreen-sized splats stress the intersection buffer. Checks
 // determinism (even after an unrelated render in between) plus "no dropped
-// tiles" — every tile must receive contributions.
+// tiles": every tile must receive contributions.
 #[wasm_bindgen_test(unsupported = tokio::test)]
 async fn mega_stress_fullscreen_splats() {
     let cam = Camera::new(
@@ -407,25 +505,41 @@ async fn mega_stress_fullscreen_splats() {
     // with our focal this projects to a footprint larger than the image. Every
     // visible splat should end up hitting every tile.
     let scene = rng_scene(120_000, 0.1, (3.5, 4.0), (-3.0, -1.5), 0x5EED);
-
-    let a = render_scene(&scene, &cam, img_size, &device).await;
+    // The same scene with every depth made unique.
+    let mut untied = scene.clone();
+    let n = untied.len();
+    for (i, mean) in untied.means.iter_mut().enumerate() {
+        // Scatter the indices so depth order is unrelated to splat order.
+        mean[2] = -0.1 + 0.2 * ((i * 7919) % n) as f32 / n as f32;
+    }
 
     // Render a small unrelated scene in between to shake any cached buffer
     // state on the device.
     let filler = rng_scene(100, 0.5, (-1.0, 0.5), (0.0, 1.0), 0xFACE);
-    let _ = render_scene(&filler, &cam, img_size, &device).await;
 
+    let a = render_scene(&scene, &cam, img_size, &device).await;
+    let untied_a = render_scene(&untied, &cam, img_size, &device).await;
+    let _ = render_scene(&filler, &cam, img_size, &device).await;
     let b = render_scene(&scene, &cam, img_size, &device).await;
+    let untied_b = render_scene(&untied, &cam, img_size, &device).await;
+
+    // Without depth ties the render is exactly reproducible.
+    let diff = max_abs_diff(&untied_a, &untied_b);
+    assert!(
+        diff == 0.0,
+        "mega stress render without depth ties is nondeterministic (max diff {diff})"
+    );
 
     let diff = max_abs_diff(&a, &b);
-    // Not bit-exact by design: project_forward uses atomicAdd(&num_visible)
-    // to reserve compact-order slots, so tied depths (plentiful with 120k
-    // splats packed into a narrow z-range) can land in different presort
-    // positions run-to-run. Fixing this deterministically (prefix-sum
-    // compaction or a 64-bit tie-broken depth sort) costs ~3-5% on real
-    // workloads, so we tolerate a small blend-order delta instead.
+    // With ties it is not bit-exact by design: project_forward uses
+    // atomicAdd(&num_visible) to reserve compact-order slots, so tied depths
+    // (plentiful with 120k splats packed into a narrow z-range) can land in
+    // different presort positions run-to-run. Fixing this deterministically
+    // (prefix-sum compaction or a 64-bit tie-broken depth sort) costs ~3-5%
+    // on real workloads, so we tolerate a small blend-order delta instead.
+    // A swap near the front of a pixel's list moves it by a few 1e-4.
     assert!(
-        diff < 5e-5,
+        diff < 2e-3,
         "mega stress render is nondeterministic beyond tie-break tolerance (max diff {diff})"
     );
 
@@ -491,7 +605,7 @@ async fn renders_large_rotated_splats() {
         .to_data_async()
         .await
         .expect("readback alpha")
-        .to_vec::<f32>()
+        .try_to_vec::<f32>()
         .expect("alpha vec");
 
     let tile = 16usize;
@@ -553,7 +667,7 @@ async fn renders_many_large_splats_stress() {
         .to_data_async()
         .await
         .expect("readback")
-        .to_vec::<f32>()
+        .try_to_vec::<f32>()
         .expect("data vec");
     assert!(data.iter().all(|v| v.is_finite()), "NaNs in output");
 
@@ -618,6 +732,62 @@ async fn render_panics_loudly_on_nan_positions() {
     let _ = render_splats(splats, &cam, img_size, Vec3::ZERO, None, TextureMode::Float).await;
 }
 
+// A `Packed` render reads back as one RGBA8 pixel per u32, in memory order.
+// The video export streams these bytes straight into ffmpeg as `rgba`, so the
+// layout is load-bearing, not an implementation detail.
+#[wasm_bindgen_test(unsupported = tokio::test)]
+async fn packed_readback_is_rgba8() {
+    // Splats at the camera origin are near-plane culled, so every pixel is
+    // pure background — a known value to check the byte layout against.
+    let cam = Camera::new(
+        glam::vec3(0.0, 0.0, 0.0),
+        glam::Quat::IDENTITY,
+        0.5,
+        0.5,
+        glam::vec2(0.5, 0.5),
+        CameraModel::Pinhole,
+    );
+    let img_size = glam::uvec2(16, 8);
+    let device: burn::tensor::Device = brush_cube::test_helpers::test_device().await.into();
+    let num_points = 4;
+
+    let splats = Splats::from_tensor_data(
+        Tensor::<2>::zeros([num_points, 3], &device),
+        Tensor::<1>::from_floats(glam::Quat::IDENTITY.to_array(), &device)
+            .unsqueeze_dim(0)
+            .repeat_dim(0, num_points),
+        Tensor::<2>::ones([num_points, 3], &device) * 2.0,
+        Tensor::<3>::ones([num_points, 1, 3], &device),
+        Tensor::<1>::zeros([num_points], &device),
+        SplatRenderMode::Default,
+    );
+
+    let bg = glam::vec3(0.7, 0.3, 0.1);
+    let (output, _aux) = render_splats(splats, &cam, img_size, bg, None, TextureMode::Packed).await;
+
+    // One u32 per pixel, not the four floats `Float` mode hands back.
+    assert_eq!(
+        output.shape().dims(),
+        [img_size.y as usize, img_size.x as usize, 1]
+    );
+
+    let data = output.to_data_async().await.expect("readback");
+    let bytes = data.as_bytes();
+    let n_pixels = (img_size.x * img_size.y) as usize;
+    assert_eq!(bytes.len(), n_pixels * 4);
+
+    // The kernel truncates rather than rounds, so allow the odd 1-LSB slip.
+    let expect = [bg.x, bg.y, bg.z, 0.0].map(|c| (c * 255.0) as u8);
+    for (i, px) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        assert!(
+            px.iter()
+                .zip(expect)
+                .all(|(&got, want)| got.abs_diff(want) <= 1),
+            "pixel {i} = {px:?}, expected background {expect:?}"
+        );
+    }
+}
+
 // Zero-splat Splats must not crash and must render every pixel as the
 // background color. Reading pixels back forces fusion to flush, which is
 // what catches bugs in the empty-tensor code paths.
@@ -651,12 +821,11 @@ async fn zero_splats_renders_background() {
         .to_data_async()
         .await
         .expect("readback")
-        .to_vec::<f32>()
+        .try_to_vec::<f32>()
         .expect("data vec");
     let n_pixels = (img_size.x * img_size.y) as usize;
     assert_eq!(pixels.len(), n_pixels * 4);
-    for (i, chunk) in pixels.chunks_exact(4).enumerate() {
-        let [r, g, b, a] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+    for (i, &[r, g, b, a]) in pixels.as_chunks::<4>().0.iter().enumerate() {
         assert!(
             (r - bg.x).abs() < 1e-5
                 && (g - bg.y).abs() < 1e-5

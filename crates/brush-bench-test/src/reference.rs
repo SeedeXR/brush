@@ -54,13 +54,13 @@ async fn assert_img_matches(name: &str, ours: Tensor<3>, reference: Tensor<3>) {
         .into_data_async()
         .await
         .expect("readback ours")
-        .into_vec::<f32>()
+        .try_into_vec::<f32>()
         .expect("vec ours");
     let reference = reference
         .into_data_async()
         .await
         .expect("readback reference")
-        .into_vec::<f32>()
+        .try_into_vec::<f32>()
         .expect("vec reference");
     for (i, (&a, &b)) in ours.iter().zip(&reference).enumerate() {
         assert!(
@@ -107,7 +107,7 @@ async fn test_reference() -> anyhow::Result<()> {
 
         let tensors = SafeTensors::deserialize(data)?;
         let splats: Splats = splats_from_safetensors(&tensors, &device)?;
-        let img_ref = safetensor_to_burn::<3>(&tensors.tensor("out_img")?, &device);
+        let img_ref = safetensor_to_burn::<3>(&tensors.tensor("out_img")?, &device)?;
         let [h, w, _] = img_ref.dims();
 
         let fov = std::f64::consts::PI * 0.5;

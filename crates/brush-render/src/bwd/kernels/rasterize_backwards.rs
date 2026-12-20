@@ -12,15 +12,15 @@
 //! supports it, `CasAtomicAdd` (`Atomic<u32>` + CAS over the bit pattern)
 //! otherwise. The host picks the impl based on `AtomicUsage::Add`.
 
-use burn_cubecl::cubecl;
-use burn_cubecl::cubecl::cube;
-use burn_cubecl::cubecl::prelude::*;
+use burn::cubecl;
+use burn::cubecl::cube;
+use burn::cubecl::prelude::*;
 
-use brush_render::kernels::helpers::{
+use crate::kernels::helpers::{
     ALPHA_CUTOFF_MID, TILE_SIZE, TILE_WIDTH, alpha_cutoff_weight, alpha_cutoff_weight_deriv,
     read_projected_splat,
 };
-use brush_render::kernels::types::{RasterizeUniforms, Splat, Sym2};
+use crate::kernels::types::{RasterizeUniforms, Splat, Sym2};
 
 // SPLAT_BATCH = 32 = one Apple-Silicon SIMD group, so the per-iter
 // sync_cube collapses to a SIMD-lockstep no-op on hardware.
@@ -347,12 +347,12 @@ fn accumulate_grads_for_batch(
                         // Chain through the cutoff. Hard step (production):
                         // w' = 0 and w == 1 in-branch, so the factor is 1.
                         let v_alpha_eff = dot_rgb + v_o_w * ra;
-                        let dw_dalpha = if comptime![smooth_cutoff] {
-                            alpha_cutoff_weight_deriv(alpha)
+                        let v_alpha = if comptime![smooth_cutoff] {
+                            let dw_dalpha = alpha_cutoff_weight_deriv(alpha);
+                            v_alpha_eff * (w_cut + alpha * dw_dalpha)
                         } else {
-                            0.0f32 * alpha
+                            v_alpha_eff
                         };
-                        let v_alpha = v_alpha_eff * (w_cut + alpha * dw_dalpha);
                         let v_sigma = -alpha * v_alpha;
                         let vxy_x = v_sigma * (conic.c00 * dx + conic.c01 * dy);
                         let vxy_y = v_sigma * (conic.c01 * dx + conic.c11 * dy);

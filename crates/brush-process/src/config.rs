@@ -54,6 +54,28 @@ pub struct ProcessConfig {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     pub log_resources_every: Option<u32>,
+    /// Write a full training checkpoint (splats + optimizer state) every this
+    /// many steps, as `checkpoint.safetensors` in the export path. Unlike ply
+    /// exports this captures everything needed to resume training without
+    /// quality loss. 0 disables checkpointing.
+    #[arg(long, help_heading = "Process options", default_value = "0")]
+    pub checkpoint_every: u32,
+    /// Resume training from a checkpoint file written by --checkpoint-every.
+    /// A `checkpoint.safetensors` at the dataset root is picked up
+    /// automatically without this flag.
+    #[arg(long, help_heading = "Process options")]
+    pub resume: Option<String>,
+    /// Automatically dump and reload GPU memory when the GPU memory pool
+    /// grows beyond this many gigabytes: training state is checkpointed,
+    /// all GPU allocations are released, and training resumes in place.
+    /// Counters fragmentation and VRAM overcommit on limited GPUs. 0 disables.
+    #[arg(long, help_heading = "Process options", default_value = "0")]
+    pub vram_dump_above_gb: f32,
+    /// Automatically dump and reload GPU memory when training steps become
+    /// this many times slower than their own baseline (e.g. 2.0) — the
+    /// signature of VRAM spilling into system memory. 0 disables.
+    #[arg(long, help_heading = "Process options", default_value = "0")]
+    pub vram_dump_slow_factor: f32,
 }
 
 #[derive(Parser, Clone, Serialize, Deserialize)]
@@ -67,7 +89,7 @@ pub struct TrainStreamConfig {
     pub model_config: brush_dataset::config::ModelConfig,
     #[clap(flatten)]
     #[serde(flatten)]
-    pub load_config: brush_dataset::config::LoadDataseConfig,
+    pub load_config: brush_dataset::config::LoadDatasetConfig,
     #[clap(flatten)]
     #[serde(flatten)]
     pub process_config: ProcessConfig,

@@ -94,7 +94,7 @@ The training pipeline (dataset → loader → train loop → export) and how dat
 | `--subsample-frames <N>` | none | Load only every Nth frame. |
 | `--subsample-points <N>` | none | Load only every Nth initial SfM point. |
 | `--alpha-mode <masked\|transparent>` | auto | Interpret an alpha channel / `masks/` folder as masking vs transparency. |
-| **★ `--max-cache-bytes <bytes>`** | min(6 GiB, ¼ RAM) | Host packed-batch cache budget. **Auto-set to ¼ of system RAM (cap 6 GiB)** — ~4 GiB on a 16 GiB machine — with LRU eviction. Lower for tight memory (e.g. `2147483648` ≈ 2 GiB). |
+| **★ `--max-scene-batch-cache-size <size>`** (alias `--max-cache-bytes`) | min(6 GiB, ¼ RAM) | Host packed-batch cache budget. **Auto-set to ¼ of system RAM (cap 6 GiB)** — ~4 GiB on a 16 GiB machine. Lower for tight memory (e.g. `2GiB` or `2147483648`). |
 
 ## Process options
 | Flag | Default | Meaning |

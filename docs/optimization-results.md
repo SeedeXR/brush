@@ -53,8 +53,11 @@ far beyond the ±30 MB noise.)
   **min(6 GiB, ¼ system RAM)** via `sysinfo` (native; wasm = 2 GiB), with a **`--max-cache-bytes`
   override**. On a 16 GiB machine it auto-selects **4 GiB** (verified log: `4096 MiB (auto:
   min(6 GiB, 1/4 RAM))`) — directly the "use ≤¼ of RAM" goal, leaving headroom for the GPU.
-- **LRU cache eviction** (`brush-dataset`): replaced refuse-on-full (which re-decoded forever
-  once full) with true least-recently-used eviction, so a smaller budget keeps the hot views.
+- ~~**LRU cache eviction**~~ — **dropped (2026-12 upstream sync)**. The loaders walk a fresh
+  shuffle every epoch; under that access pattern a static (refuse-on-full) cache holding a
+  fraction *f* of the views hits *f* of the time, while LRU only hits when a view recurs within
+  *C* accesses (≈ *f*²/2). Upstream's refuse-on-full cache is kept. The flag is now upstream's
+  `--max-scene-batch-cache-size`, with `--max-cache-bytes` kept as an alias.
 - **Data-loader concurrency cap** (`brush-dataset`): `MAX_LOADER_ACTORS=6` bounds peak decode
   memory (10-core: 20→12 concurrent decodes), throughput-neutral (4-deep prefetch).
 - **`--log-resources <N>`** (`brush-process`): logs GPU `bytes_in_use` + splat count every N

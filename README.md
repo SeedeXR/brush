@@ -20,10 +20,9 @@ Measured on a 10-core, 16 GiB Apple-Silicon machine (release builds, seed-fixed;
 
 | Improvement | Result |
 |---|---|
-| **Adaptive host-cache budget** | hardcoded 6 GiB → **min(6 GiB, ¼ of system RAM)** (auto **4 GiB** on 16 GiB), with `--max-cache-bytes` override |
+| **Adaptive host-cache budget** | hardcoded 6 GiB → **min(6 GiB, ¼ of system RAM)** (auto **4 GiB** on 16 GiB), with `--max-scene-batch-cache-size` override (alias `--max-cache-bytes`; accepts `2GiB` or plain bytes) |
 | **Peak training memory** (`--sh-degree 1`, diffuse scenes) | **−30–40 %** at quality within the noise band |
 | **Exported `.ply` model size** (`--sh-degree 1`) | **−60 %** |
-| **LRU cache eviction** | hot views stay resident under a smaller budget (was refuse-on-full) |
 | **Decode-concurrency cap** | bounds peak image-decode memory; throughput-neutral |
 | **Observability** | `--log-resources N` (GPU mem + splat count) and a richer end-of-run summary |
 
@@ -87,7 +86,40 @@ natively, on mobile, and in a browser. While training you can interact with the 
 training dynamics live, and compare the current rendering to input views as the training
 progresses. It also supports masking images:
 - Images with transparency — forces the final splat to match the input transparency.
-- A folder of images called `masks` — ignores masked-out parts of the image.
+- A folder of images called `masks` — ignores masked-out parts of the image. Black pixels are
+  ignored, white pixels kept; pass `--invert-masks` if your masks are the other way around.
+
+### Appearance compensation
+
+When exposure or white balance changes from photo to photo, the splats can only explain it with haze and floaters. Brush can instead fit a color correction per training image while it trains. Pick one of two models under **Training** in the settings, or pass its flag. They cannot be combined; if both flags are given, the last one wins.
+
+- `--bilateral-grid` fits a small grid of affine color transforms per training image, looked up by pixel position and brightness, after [BilaRF](https://bilarfpro.github.io/).
+- `--ppisp` fits exposure and color per training image, and vignetting and a tone curve per camera, after [PPISP](https://research.nvidia.com/labs/sil/projects/ppisp/). Images share a camera when they have the same COLMAP camera ID, or otherwise identical intrinsics and distortion.
+
+The correction only exists during training. The viewer, evaluation and exported `.ply` files show the splats without it, so evaluation compares one consistent render with photos that vary. LOD pruning also scores the splats without it. The fitted parameters are not saved: training from an exported `.ply` fits them again from identity. Both modes add a small GPU pass to each step and read gradients back every few steps, which matters most on very small scenes.
+
+Both models are tuned differently from their reference implementations, mainly so that a consistently exposed capture keeps its colors. The module documentation of `crates/brush-train/src/appearance` lists the differences. PPISP's vignetting is in effect one quadratic falloff per color channel, and it is only fitted where the photos let a lens falloff be told apart from the scene: if every photo frames the scene the same way, the falloff stays in the splats.
+
+### Checkpoints
+
+Training can be stopped and later continued without quality loss. Pass `--checkpoint-every 1000` to write a full checkpoint
+(splat parameters, optimizer momentum, and trainer state) as `checkpoint.safetensors` in the export folder every 1000 steps.
+The file is replaced atomically, so a crash mid-write never loses the previous checkpoint.
+
+To continue, either pass `--resume path/to/checkpoint.safetensors`, or copy the file into the dataset's root folder — a
+`checkpoint.safetensors` next to the training data is picked up automatically, which also works when training through the
+viewer (and `--checkpoint-every` can go in the dataset's `args.txt`). Unlike restarting from an exported ply, resuming from
+a checkpoint keeps the learning-rate schedule position and Adam momentum, so the result matches an uninterrupted run.
+You can also raise `--total-train-iters` when resuming to train a finished model for longer.
+
+Checkpoints cover the main training phase; LOD refinement phases restart from their decimation step.
+
+On GPUs with limited VRAM, training can also dump and reload GPU memory automatically. `--vram-dump-above-gb 7` does it
+whenever the GPU memory pool grows past 7 GB; `--vram-dump-slow-factor 2` does it when training steps become twice as slow
+as their own baseline, which is what VRAM overcommit spilling into system memory looks like. Either trigger checkpoints the
+training state (also to disk, as a crash-safety copy), releases every GPU allocation, and resumes in place a few seconds
+later — the memory pool starts over compact instead of fragmented. After a slowdown-triggered dump the baseline re-learns,
+so a slowdown the dump cannot fix does not cause a dump loop.
 
 ## Viewer
 Brush also works well as a splat viewer, including on the web. It can load `.ply` &
@@ -104,8 +136,7 @@ While training, additional data can be visualized with [rerun](https://rerun.io/
 Install with `cargo install rerun-cli`; open `./brush_blueprint.rbl` in the viewer for best results.
 
 ## Building Brush
-First install Rust (this fork's pinned dependency graph currently needs **1.96+**; upstream lists
-1.88+). Run tests with `cargo test --all`.
+First install Rust (this fork's pinned dependency graph needs **1.100+**, matching upstream CI). Run tests with `cargo test --all`.
 
 ### Windows/macOS/Linux
 `cargo run --release` from the workspace root for an optimized build of the app, or

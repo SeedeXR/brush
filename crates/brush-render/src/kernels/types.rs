@@ -3,12 +3,12 @@
 //! [`brush_cube`]; this module hosts the render-specific aggregates and
 //! re-exports the math types for convenience.
 
-use burn_cubecl::cubecl;
-use burn_cubecl::cubecl::prelude::*;
+use burn::cubecl;
+use burn::cubecl::prelude::*;
 
 use crate::kernels::camera_model::JacobianClampLimits;
 use crate::kernels::camera_model::pinhole::PinholeParams;
-pub use brush_cube::{Mat2x3, Mat3, PixelRect, Quat, Sym2, TileBbox, Vec3A};
+pub use brush_cube::{Mat2x3, Mat3, Quat, Sym2, TileBbox, Vec3A};
 
 /// One projected splat as the kernel sees it. The on-device storage is
 /// a flat `Tensor<f32>` of `9 * num_visible` lanes (see
@@ -78,6 +78,7 @@ pub struct ProjectUniforms {
     pub sh_degree: u32,
     pub total_splats: u32,
     pub num_visible: u32,
+    pub log_scale_offset: f32,
 }
 
 #[cube]

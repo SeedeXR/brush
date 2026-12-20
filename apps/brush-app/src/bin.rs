@@ -45,10 +45,17 @@ fn main() -> Result<(), anyhow::Error> {
         .build()
         .expect("Failed to initialize tokio runtime")
         .block_on(async move {
+            // Headless animation render path (no viewer).
+            if args.animation.render_anim.is_some() {
+                return brush_cli::run_render_animation(&args).await;
+            }
+
             let init_process = brush_cli::build_process(&args);
 
             if args.with_viewer {
                 use crate::ui::app::App;
+
+                brush_process::burn_init_setup().await;
 
                 let logger = env_logger::Builder::from_default_env()
                     .target(env_logger::Target::Stdout)
@@ -66,7 +73,6 @@ fn main() -> Result<(), anyhow::Error> {
                         .with_inner_size(egui::Vec2::new(1450.0, 1200.0))
                         .with_active(true)
                         .with_icon(std::sync::Arc::new(icon)),
-                    wgpu_options: ui::create_egui_options(),
                     persist_window: true,
                     ..Default::default()
                 };

@@ -11,6 +11,7 @@ use std::io::Write;
 use brush_cli::Cli;
 use clap::CommandFactory;
 
+#[allow(clippy::print_stderr)] // a dev tool reporting where it wrote
 fn main() -> std::io::Result<()> {
     // The real clap command — includes every flattened flag (Training, Refine,
     // LOD, Model, Dataset, Process, Rerun), so the OPTIONS section is always in
@@ -44,9 +45,6 @@ fn main() -> std::io::Result<()> {
     )?;
 
     let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/man/brush-cli.1");
-    if let Some(dir) = std::path::Path::new(out).parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     std::fs::write(out, &buf)?;
     eprintln!("wrote {out} ({} bytes)", buf.len());
     Ok(())

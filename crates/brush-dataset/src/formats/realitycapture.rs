@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Dataset,
-    config::LoadDataseConfig,
+    config::LoadDatasetConfig,
     scene::{LoadImage, SceneView},
 };
 use brush_render::camera::{Camera, focal_to_fov};
@@ -60,7 +60,7 @@ fn col_f64(fields: &[&str], header: &HashMap<String, usize>, name: &str) -> f64 
 
 pub async fn read_dataset(
     vfs: Arc<BrushVfs>,
-    load_args: &LoadDataseConfig,
+    load_args: &LoadDatasetConfig,
 ) -> Option<Result<DatasetLoadResult, FormatError>> {
     let csv_paths: Vec<_> = vfs.files_with_extension("csv").collect();
 
@@ -87,7 +87,7 @@ pub async fn read_dataset(
 
 async fn read_dataset_inner(
     vfs: Arc<BrushVfs>,
-    load_args: &LoadDataseConfig,
+    load_args: &LoadDatasetConfig,
     contents: String,
 ) -> Result<DatasetLoadResult, FormatError> {
     let mut lines = contents.lines().filter(|l| !l.trim().is_empty());
@@ -134,6 +134,7 @@ async fn read_dataset_inner(
             mask_path,
             load_args.max_resolution,
             load_args.alpha_mode,
+            load_args.invert_masks,
         );
 
         // The csv carries no image dimensions; intrinsics are resolution
@@ -149,7 +150,11 @@ async fn read_dataset_inner(
             continue;
         }
 
-        views.push(SceneView { camera, image });
+        views.push(SceneView {
+            camera,
+            image,
+            camera_id: None,
+        });
     }
 
     let (train_views, eval_views) = split_eval_every(views, load_args.eval_split_every);
@@ -260,7 +265,7 @@ mod tests {
         assert!((1.0..2.0).contains(&cam.fov_x));
 
         // Non-zero radial coeffs select the distortion model.
-        assert!(matches!(cam.camera_model, RadialTangential8(_)));
+        std::assert_matches!(cam.camera_model, RadialTangential8(_));
     }
 
     #[wasm_bindgen_test(unsupported = test)]
@@ -272,17 +277,14 @@ mod tests {
         let fields: Vec<&str> = "img.png,1,2,3,10,20,30,20.0".split(',').collect();
         let cam = row_to_camera(&fields, &header, 1920, 1080);
         assert!(cam.is_valid());
-        assert!(matches!(cam.camera_model, Pinhole));
+        std::assert_matches!(cam.camera_model, Pinhole);
         assert!((cam.center_uv - glam::vec2(0.5, 0.5)).length() < 1e-6);
         assert!((cam.position - glam::vec3(1.0, 2.0, 3.0)).length() < 1e-3);
     }
 
     #[wasm_bindgen_test(unsupported = test)]
     fn test_build_camera_model() {
-        assert!(matches!(
-            build_camera_model(0.0, 0.0, 0.0, 0.0, 0.0),
-            Pinhole
-        ));
+        std::assert_matches!(build_camera_model(0.0, 0.0, 0.0, 0.0, 0.0), Pinhole);
         // brown3 radial (k1,k2,k3) -> numerator; tangential (t1,t2) -> p1,p2;
         // the rational denominator (k4,k5,k6) stays zero so it's a pure
         // polynomial.
