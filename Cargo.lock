@@ -1422,6 +1422,7 @@ dependencies = [
  "lpips",
  "rand 0.10.4",
  "rayon",
+ "safetensors",
  "serde",
  "tokio",
  "tracing",
