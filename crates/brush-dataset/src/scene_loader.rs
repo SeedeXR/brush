@@ -57,7 +57,7 @@ impl BatchCache {
 }
 
 pub struct SceneLoader {
-    rx: mpsc::Receiver<SceneBatch>,
+    rx: mpsc::Receiver<(usize, SceneBatch)>,
     // Owns the loader actor threads. Dropping cancels them; their
     // senders then drop, the channel closes, and `next_batch` returns.
     _actors: Vec<Actor>,
@@ -113,7 +113,9 @@ impl SceneLoader {
         }
     }
 
-    pub async fn next_batch(&mut self) -> SceneBatch {
+    /// Returns the batch and the index of its view in the scene the loader
+    /// was built from.
+    pub async fn next_batch(&mut self) -> (usize, SceneBatch) {
         self.rx
             .recv()
             .await
@@ -124,7 +126,7 @@ impl SceneLoader {
 async fn run_loader(
     views: Arc<Vec<crate::scene::SceneView>>,
     cache: Arc<Mutex<BatchCache>>,
-    tx: mpsc::Sender<SceneBatch>,
+    tx: mpsc::Sender<(usize, SceneBatch)>,
     seed: u64,
 ) {
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -168,7 +170,7 @@ async fn run_loader(
             batch
         };
 
-        if tx.send(batch).await.is_err() {
+        if tx.send((index, batch)).await.is_err() {
             break;
         }
         brush_async::yield_now().await;
