@@ -61,7 +61,7 @@ pub struct ProcessConfig {
     #[arg(long, help_heading = "Process options", default_value = "0")]
     pub checkpoint_every: u32,
     /// Resume training from a checkpoint file written by --checkpoint-every.
-    /// A `checkpoint.safetensors` inside the dataset is picked up
+    /// A `checkpoint.safetensors` at the dataset root is picked up
     /// automatically without this flag.
     #[arg(long, help_heading = "Process options")]
     pub resume: Option<String>,

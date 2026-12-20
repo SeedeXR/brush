@@ -106,7 +106,7 @@ Training can be stopped and later continued without quality loss. Pass `--checkp
 (splat parameters, optimizer momentum, and trainer state) as `checkpoint.safetensors` in the export folder every 1000 steps.
 The file is replaced atomically, so a crash mid-write never loses the previous checkpoint.
 
-To continue, either pass `--resume path/to/checkpoint.safetensors`, or copy the file into the dataset folder — a
+To continue, either pass `--resume path/to/checkpoint.safetensors`, or copy the file into the dataset's root folder — a
 `checkpoint.safetensors` next to the training data is picked up automatically, which also works when training through the
 viewer (and `--checkpoint-every` can go in the dataset's `args.txt`). Unlike restarting from an exported ply, resuming from
 a checkpoint keeps the learning-rate schedule position and Adam momentum, so the result matches an uninterrupted run.

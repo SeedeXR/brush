@@ -183,12 +183,6 @@ pub(crate) async fn train_stream(
     device.memory_cleanup();
 
     let mut eval_scene = dataset.eval;
-    let mut appearance = Appearance::new(
-        &train_stream_config.train_config,
-        &dataset.train,
-        train_stream_config.process_config.start_iter,
-    );
-
     let mut train_duration = Duration::from_secs(0);
     let mut dataloader = SceneLoader::new(
         &dataset.train,
@@ -241,6 +235,13 @@ pub(crate) async fn train_stream(
         (trainer, process_config.start_iter)
     };
     trainer.set_view_cams(view_cams.clone());
+    // After start_iter is resolved: on a resume its LR schedule must cover
+    // only the remaining iterations, not restart at 0.
+    let mut appearance = Appearance::new(
+        &train_stream_config.train_config,
+        &dataset.train,
+        start_iter,
+    );
 
     // Get the dataset name from the base path (if available) for interpolation.
     let dataset_name = vfs
@@ -887,10 +888,13 @@ async fn load_resume_checkpoint(
                     .with_context(|| format!("Reading checkpoint {path}"))?,
             )
         }
-    } else if let Some(ckpt_path) = vfs
-        .file_paths()
-        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(CHECKPOINT_FILE_NAME))
-    {
+    } else if let Some(ckpt_path) = vfs.file_paths().find(|p| {
+        // Only at the dataset root: the walk is recursive, and a stale
+        // checkpoint in some export subfolder would otherwise silently
+        // resume (or end) a fresh run.
+        p.components().count() == 1
+            && p.file_name().and_then(|n| n.to_str()) == Some(CHECKPOINT_FILE_NAME)
+    }) {
         use tokio::io::AsyncReadExt;
         let mut reader = vfs.reader_at_path(&ckpt_path).await?;
         let mut bytes = Vec::new();
