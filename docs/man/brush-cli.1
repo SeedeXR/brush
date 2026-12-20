@@ -1,10 +1,10 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH brush-cli 1  "brush-cli 0.3.0" 
+.TH brush-cli 1  "brush-cli 1.0.0" 
 .SH NAME
 brush\-cli \- Brush \- universal splats
 .SH SYNOPSIS
-\fBbrush\-cli\fR [\fB\-\-with\-viewer\fR] [\fB\-\-total\-train\-iters\fR] [\fB\-\-render\-mode\fR] [\fB\-\-lr\-mean\fR] [\fB\-\-lr\-mean\-end\fR] [\fB\-\-mean\-noise\-weight\fR] [\fB\-\-lr\-coeffs\-dc\fR] [\fB\-\-lr\-coeffs\-sh\-scale\fR] [\fB\-\-lr\-opac\fR] [\fB\-\-lr\-scale\fR] [\fB\-\-lr\-rotation\fR] [\fB\-\-max\-splats\fR] [\fB\-\-refine\-every\fR] [\fB\-\-growth\-grad\-threshold\fR] [\fB\-\-growth\-select\-fraction\fR] [\fB\-\-growth\-stop\-iter\fR] [\fB\-\-split\-at\-screen\-size\fR] [\fB\-\-ssim\-weight\fR] [\fB\-\-opac\-decay\fR] [\fB\-\-match\-alpha\-weight\fR] [\fB\-\-lpips\-loss\-weight\fR] [\fB\-\-background\-color\fR] [\fB\-\-background\-noise\-strength\fR] [\fB\-\-lod\-levels\fR] [\fB\-\-lod\-refine\-steps\fR] [\fB\-\-lod\-decimation\-keep\fR] [\fB\-\-lod\-image\-scale\fR] [\fB\-\-random\-init\-scene\-scale\fR] [\fB\-\-sh\-degree\fR] [\fB\-\-max\-frames\fR] [\fB\-\-max\-resolution\fR] [\fB\-\-eval\-split\-every\fR] [\fB\-\-subsample\-frames\fR] [\fB\-\-subsample\-points\fR] [\fB\-\-alpha\-mode\fR] [\fB\-\-max\-cache\-bytes\fR] [\fB\-\-seed\fR] [\fB\-\-start\-iter\fR] [\fB\-\-eval\-every\fR] [\fB\-\-eval\-save\-to\-disk\fR] [\fB\-\-export\-every\fR] [\fB\-\-export\-path\fR] [\fB\-\-export\-name\fR] [\fB\-\-log\-resources\-every\fR] [\fB\-\-rerun\-enabled\fR] [\fB\-\-rerun\-log\-train\-stats\-every\fR] [\fB\-\-rerun\-log\-splats\-every\fR] [\fB\-\-rerun\-log\-distribution\-every\fR] [\fB\-\-rerun\-max\-img\-size\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH_OR_URL\fR] 
+\fBbrush\-cli\fR [\fB\-\-with\-viewer\fR] [\fB\-\-render\-anim\fR] [\fB\-\-anim\-out\fR] [\fB\-\-anim\-width\fR] [\fB\-\-anim\-height\fR] [\fB\-\-total\-train\-iters\fR] [\fB\-\-render\-mode\fR] [\fB\-\-bilateral\-grid\fR] [\fB\-\-ppisp\fR] [\fB\-\-lr\-mean\fR] [\fB\-\-lr\-mean\-end\fR] [\fB\-\-mean\-noise\-weight\fR] [\fB\-\-lr\-coeffs\-dc\fR] [\fB\-\-lr\-coeffs\-sh\-scale\fR] [\fB\-\-lr\-opac\fR] [\fB\-\-lr\-scale\fR] [\fB\-\-lr\-rotation\fR] [\fB\-\-max\-splats\fR] [\fB\-\-refine\-every\fR] [\fB\-\-growth\-grad\-threshold\fR] [\fB\-\-growth\-select\-fraction\fR] [\fB\-\-growth\-start\-iter\fR] [\fB\-\-growth\-stop\-iter\fR] [\fB\-\-split\-at\-screen\-size\fR] [\fB\-\-ssim\-weight\fR] [\fB\-\-opac\-decay\fR] [\fB\-\-min\-scale\-factor\fR] [\fB\-\-match\-alpha\-weight\fR] [\fB\-\-lpips\-loss\-weight\fR] [\fB\-\-background\-color\fR] [\fB\-\-background\-noise\-strength\fR] [\fB\-\-lod\-levels\fR] [\fB\-\-lod\-refine\-steps\fR] [\fB\-\-lod\-decimation\-keep\fR] [\fB\-\-lod\-image\-scale\fR] [\fB\-\-random\-init\-scene\-scale\fR] [\fB\-\-sh\-degree\fR] [\fB\-\-max\-frames\fR] [\fB\-\-max\-resolution\fR] [\fB\-\-eval\-split\-every\fR] [\fB\-\-subsample\-frames\fR] [\fB\-\-subsample\-points\fR] [\fB\-\-alpha\-mode\fR] [\fB\-\-invert\-masks\fR] [\fB\-\-units\-per\-meter\fR] [\fB\-\-max\-scene\-batch\-cache\-size\fR] [\fB\-\-seed\fR] [\fB\-\-start\-iter\fR] [\fB\-\-eval\-every\fR] [\fB\-\-eval\-save\-to\-disk\fR] [\fB\-\-export\-every\fR] [\fB\-\-export\-path\fR] [\fB\-\-export\-name\fR] [\fB\-\-log\-resources\-every\fR] [\fB\-\-checkpoint\-every\fR] [\fB\-\-resume\fR] [\fB\-\-vram\-dump\-above\-gb\fR] [\fB\-\-vram\-dump\-slow\-factor\fR] [\fB\-\-rerun\-enabled\fR] [\fB\-\-rerun\-log\-train\-stats\-every\fR] [\fB\-\-rerun\-log\-splats\-every\fR] [\fB\-\-rerun\-log\-distribution\-every\fR] [\fB\-\-rerun\-max\-img\-size\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIPATH_OR_URL\fR] 
 .SH DESCRIPTION
 Brush \- universal splats
 .SH OPTIONS
@@ -13,13 +13,26 @@ Brush \- universal splats
 Spawn a viewer to visualize the training
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
 .TP
 [\fIPATH_OR_URL\fR]
 Source to load from (path or URL)
+.SH ANIMATION
+.TP
+\fB\-\-render\-anim\fR \fI<ANIM_CONFIG>\fR
+Render an animation instead of training: path to an animation config (JSON) saved from the viewer\*(Aqs "Save…" button
+.TP
+\fB\-\-anim\-out\fR \fI<OUT>\fR [default: animation.mp4]
+Output for the rendered animation. For a single ply, this is the MP4 path. For a folder source, set this to a directory to collect the videos there (named after each ply); otherwise each video is written next to its ply
+.TP
+\fB\-\-anim\-width\fR \fI<ANIM_WIDTH>\fR [default: 1920]
+Output width for the rendered animation
+.TP
+\fB\-\-anim\-height\fR \fI<ANIM_HEIGHT>\fR [default: 1080]
+Output height for the rendered animation
 .SH "TRAINING OPTIONS"
 .TP
 \fB\-\-total\-train\-iters\fR \fI<TOTAL_TRAIN_ITERS>\fR [default: 30000]
@@ -35,6 +48,16 @@ default
 .IP \(bu 2
 mip
 .RE
+.TP
+\fB\-\-bilateral\-grid\fR
+Absorb exposure and white\-balance changes between photos with a bilateral grid.
+
+One grid per training image. Training only: evaluation, the viewer and exports show the uncorrected splats. Exclusive with \-\-ppisp (the last one given wins).
+.TP
+\fB\-\-ppisp\fR
+Absorb exposure and white\-balance changes between photos with PPISP.
+
+Exposure and color per training image, vignetting and a tone curve per camera. Training only: evaluation, the viewer and exports show the uncorrected splats. Exclusive with \-\-bilateral\-grid (the last one given wins).
 .TP
 \fB\-\-lr\-mean\fR \fI<LR_MEAN>\fR [default: 2e\-5]
 Start learning rate for the mean parameters
@@ -66,6 +89,9 @@ Weight of SSIM loss (compared to l1 loss)
 \fB\-\-opac\-decay\fR \fI<OPAC_DECAY>\fR [default: 0.004]
 Factor of the opacity decay
 .TP
+\fB\-\-min\-scale\-factor\fR \fI<MIN_SCALE_FACTOR>\fR [default: 0.1]
+Mip\-Splatting 3D\-filter strength (the paper\*(Aqs `s`): each splat gets a per\-splat world\-space scale floor `sqrt(min_scale_factor) · pixel size at the nearest observing camera`, i.e. a ~0.32px std\-dev floor at the default. Folded into scales/opacity at render (and baked at export), never optimized. 0 disables the filter
+.TP
 \fB\-\-background\-color\fR \fI<BACKGROUND_COLOR>...\fR [default: 0,0,0]
 Base background color (R,G,B) used during training
 .TP
@@ -87,6 +113,9 @@ Threshold to control splat growth. Lower means faster growth
 .TP
 \fB\-\-growth\-select\-fraction\fR \fI<GROWTH_SELECT_FRACTION>\fR [default: 0.25]
 What fraction of splats that are deemed as needing to grow do actually grow. Increase this to make splats grow more aggressively
+.TP
+\fB\-\-growth\-start\-iter\fR \fI<GROWTH_START_ITER>\fR [default: 0]
+Iteration at which splat growth starts. Clamped to `growth_stop_iter`
 .TP
 \fB\-\-growth\-stop\-iter\fR \fI<GROWTH_STOP_ITER>\fR [default: 15000]
 Period after which splat growth stops
@@ -146,8 +175,14 @@ masked
 transparent
 .RE
 .TP
-\fB\-\-max\-cache\-bytes\fR \fI<MAX_CACHE_BYTES>\fR
-Max bytes for the host\-side packed\-batch cache. Defaults to min(6 GiB, 1/4 of system RAM) on native — lower it on memory\-constrained machines (e.g. `\-\-max\-cache\-bytes 2147483648` for ~2 GiB)
+\fB\-\-invert\-masks\fR
+Invert mask images, so white means "ignore this pixel" instead of "keep it"
+.TP
+\fB\-\-units\-per\-meter\fR \fI<UNITS_PER_METER>\fR [default: 1.0]
+Dataset units per metre. Camera positions and initial splats are divided by this on load so training runs in metres, and exports multiply back. E.g. 1000 for a scene reconstructed in millimetres
+.TP
+\fB\-\-max\-scene\-batch\-cache\-size\fR \fI<MAX_SCENE_BATCH_CACHE_SIZE>\fR [default: 4294967296]
+Max size of the cache for frames of the dataset, larger values usually improve performance for large datasets at the cost of more memory usage, can be e.g. 6G, 6000M, 6000MiB, 6000MB, or plain bytes. Defaults to min(6 GiB, 1/4 of system RAM)
 .SH "PROCESS OPTIONS"
 .TP
 \fB\-\-seed\fR \fI<SEED>\fR [default: 42]
@@ -173,6 +208,18 @@ Filename of exported ply file
 .TP
 \fB\-\-log\-resources\-every\fR \fI<LOG_RESOURCES_EVERY>\fR
 Log resource usage (GPU memory in use + splat count) every N steps. Off by default — the GPU memory query stalls behind queued work, so it\*(Aqs only run when explicitly requested
+.TP
+\fB\-\-checkpoint\-every\fR \fI<CHECKPOINT_EVERY>\fR [default: 0]
+Write a full training checkpoint (splats + optimizer state) every this many steps, as `checkpoint.safetensors` in the export path. Unlike ply exports this captures everything needed to resume training without quality loss. 0 disables checkpointing
+.TP
+\fB\-\-resume\fR \fI<RESUME>\fR
+Resume training from a checkpoint file written by \-\-checkpoint\-every. A `checkpoint.safetensors` at the dataset root is picked up automatically without this flag
+.TP
+\fB\-\-vram\-dump\-above\-gb\fR \fI<VRAM_DUMP_ABOVE_GB>\fR [default: 0]
+Automatically dump and reload GPU memory when the GPU memory pool grows beyond this many gigabytes: training state is checkpointed, all GPU allocations are released, and training resumes in place. Counters fragmentation and VRAM overcommit on limited GPUs. 0 disables
+.TP
+\fB\-\-vram\-dump\-slow\-factor\fR \fI<VRAM_DUMP_SLOW_FACTOR>\fR [default: 0]
+Automatically dump and reload GPU memory when training steps become this many times slower than their own baseline (e.g. 2.0) — the signature of VRAM spilling into system memory. 0 disables
 .SH "RERUN OPTIONS"
 .TP
 \fB\-\-rerun\-enabled\fR
@@ -190,7 +237,7 @@ How often to log the splat scale/opacity/anisotropy distribution stats
 \fB\-\-rerun\-max\-img\-size\fR \fI<RERUN_MAX_IMG_SIZE>\fR [default: 512]
 The maximum size of images from the dataset logged to rerun
 .SH VERSION
-v0.3.0
+v1.0.0
 .SH EXAMPLES
 .TP
 Train and export with defaults:
