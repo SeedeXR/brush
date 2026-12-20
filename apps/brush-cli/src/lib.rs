@@ -190,9 +190,10 @@ pub async fn run_cli_ui(
     // End-of-run summary tracking (Phase 5 observability): pulled from the
     // message stream, so no extra GPU queries or deps. Reported once at exit.
     let mut last_iter: u32 = 0;
+    // Refreshed from the merged config below (args.txt can set it).
+    let mut start_iter = train_stream_config.process_config.start_iter;
     let mut peak_splats: u32 = 0;
-    let mut last_psnr: Option<f32> = None;
-    let mut last_ssim: Option<f32> = None;
+    let mut last_eval: Option<(f32, f32)> = None;
 
     while let Some(msg) = messages.recv().await {
         let _span = trace_span!("CLI UI").entered();
@@ -218,11 +219,16 @@ pub async fn run_cli_ui(
                 }
                 main_spinner.set_message(format!("Loading {name}..."));
             }
-            ProcessMessage::SplatsUpdated { .. } => {}
+            // Also sent for the initial/loaded splats, so the peak counts runs
+            // where refinement never adds any.
+            ProcessMessage::SplatsUpdated { num_splats, .. } => {
+                peak_splats = peak_splats.max(num_splats);
+            }
             ProcessMessage::TrainMessage(train) => match train {
                 TrainMessage::TrainConfig { config } => {
                     train_progress.set_length(config.train_config.total_iters() as u64);
                     eval_every = config.process_config.eval_every;
+                    start_iter = config.process_config.start_iter;
                 }
                 TrainMessage::Dataset { dataset } => {
                     let train_views = dataset.train.views.len();
@@ -270,8 +276,7 @@ pub async fn run_cli_ui(
                     avg_psnr,
                     avg_ssim,
                 } => {
-                    last_psnr = Some(avg_psnr);
-                    last_ssim = Some(avg_ssim);
+                    last_eval = Some((avg_psnr, avg_ssim));
                     log::info!("Eval iter {iter}: PSNR {avg_psnr}, ssim {avg_ssim}");
 
                     eval_spinner.set_message(format!(
@@ -303,17 +308,16 @@ pub async fn run_cli_ui(
     let duration_secs = Duration::from_secs(duration.as_secs());
     // Steps executed *this run*: training runs `start_iter..total_iters`, so on a
     // resume the step count and rate must be measured from start_iter, not 0.
-    let steps_run = last_iter.saturating_sub(train_stream_config.process_config.start_iter);
+    let steps_run = last_iter.saturating_sub(start_iter);
     let secs = duration.as_secs_f64();
     let steps_per_sec = if secs > 0.0 {
         f64::from(steps_run) / secs
     } else {
         0.0
     };
-    let quality = match (last_psnr, last_ssim) {
-        (Some(p), Some(s)) => format!(", final eval PSNR {p:.2} / SSIM {s:.4}"),
-        _ => String::new(),
-    };
+    let quality = last_eval.map_or(String::new(), |(p, s)| {
+        format!(", final eval PSNR {p:.2} / SSIM {s:.4}")
+    });
     let _ = sp.println(format!(
         "Training took {} — {steps_run} steps ({steps_per_sec:.1}/s), peak {peak_splats} splats{quality}",
         humantime::format_duration(duration_secs)

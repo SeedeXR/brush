@@ -40,9 +40,5 @@ workspace = true
 [dev-dependencies]
 clap_mangen = "0.2"
 
-[[example]]
-name = "gen-man"
-path = "examples/gen-man.rs"
-
 [package.metadata.cargo-shear]
 ignored = ["getrandom"]
